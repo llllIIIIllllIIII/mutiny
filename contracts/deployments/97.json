@@ -1,0 +1,32 @@
+{
+  "chainId": 97,
+  "sailmaker": "0x94feE34b08E45EeC31f6628dC4880c16BB377C9a",
+  "txs": {
+    "sailmaker": "0xef4e5e374536754dc288fc637de7f733a501aaec02a6e933badaa4390181e0ec",
+    "mutiny": "0xf960e8a87a5eabfceecaf5120833798f1541fe095fbe3cd60ac1e1599c754b0d",
+    "template": "0x2ffcaf2630f812ad7b7b8e843d5b0aeaf029f77f2e56b2e60c4139174b66619b",
+    "createToken": "0x5a9bddf88c905405789280bdc1a9f5a4baf0f0d0dcc0f3662fb55a673ea01640",
+    "buy": "0x5f142afa6850b4b79f23ce15e2950d25cc53f1cfa6f325e3ff8618234af4f09f",
+    "dispatchTax": "0x2db3ec08d91aeeef9d19040a0a3b2fd645b4782a916373f1fe1de07a30cf6e2d",
+    "tap": "0xfb4f61dabc8f9dbaa67648143e29e3ed4dcfb3b89035466e3921a138e577d40b"
+  },
+  "block": 150470944,
+  "mutiny": "0x0D0Fac146B46Cc179c2395C9156dC22D4cc84532",
+  "template": "0xdC74aa5aD0B89cAC5777A20feaaBEB7F12CB2eE6",
+  "templateArgs": {
+    "minMuster": 300,
+    "author": "0xf0BbA5dcC0cF48644814859de438994936fF356F"
+  },
+  "vault": "0x223d4FC51d13706b8E1E777963df95EeEB37f26a",
+  "token": "0x60076F5de2E615Fe7DA6b10Be8344b4CF6685E6a",
+  "openfour": {
+    "core": "0x251fD243d47C1544CD3287b7337b4317E7e93429",
+    "tools": "0x0952fdF497100D3757e01dD1d89ACbAe046bB325",
+    "registry": "0x9fD72e5618eC78b2Aa6C9C1E7D42A6EA838621C6",
+    "feeRouter": "0xC5bb859bC0ACb7D19D756Dfd6BEC5e7d0a41d48C",
+    "createDeployer": "0xdc5788B51a46f9EDbDd5C2beeBF15997817848dF",
+    "presetId": "1778027615723"
+  },
+  "forwardVault": "0x86dCE6cE2CD212D7C1978Bb52B21df6f68a30B46",
+  "tap": "0x26e829DD76B21923390D3a6a8eAc362B8Ac33f0f"
+}
