@@ -11,7 +11,7 @@ engine. A creator adds it at launch. Holders can then vote for a new captain wit
 the contract decrypts one number: 0 means nothing happened, 1 to 4 is the seat that won. Vote totals are never decrypted,
 not even after a win.
 
-**Website:** @@SITE@@ · **Video:** @@VIDEO@@
+**Website:** SITE_URL · **Video:** VIDEO_URL
 
 ![The same vote as seen by a holder, the captain and the chain](docs/img/rehearsal.png)
 
@@ -101,25 +101,31 @@ Sources are verified on Sourcify.
 
 | Contract | Address | | Role |
 |---|---|---|---|
-| Mutiny | [`0x0D0Fac146B46Cc179c2395C9156dC22D4cc84532`](https://testnet.bscscan.com/address/0x0D0Fac146B46Cc179c2395C9156dC22D4cc84532) | [source](https://repo.sourcify.dev/97/0x0D0Fac146B46Cc179c2395C9156dC22D4cc84532) | Encrypted musters |
-| MutinyVault template | [`0xdC74aa5aD0B89cAC5777A20feaaBEB7F12CB2eE6`](https://testnet.bscscan.com/address/0xdC74aa5aD0B89cAC5777A20feaaBEB7F12CB2eE6) | [source](https://repo.sourcify.dev/97/0xdC74aa5aD0B89cAC5777A20feaaBEB7F12CB2eE6) | What a creator pastes into OpenFour |
+| Mutiny | [`0x4FCdD653a1045C77186F2252db7f7f977c13dcdE`](https://testnet.bscscan.com/address/0x4FCdD653a1045C77186F2252db7f7f977c13dcdE) | [source](https://repo.sourcify.dev/97/0x4FCdD653a1045C77186F2252db7f7f977c13dcdE) | Encrypted musters |
+| MutinyVault template | [`0x6389bD560445f21Dd697c3E4A033448DA7681Eb7`](https://testnet.bscscan.com/address/0x6389bD560445f21Dd697c3E4A033448DA7681Eb7) | [source](https://repo.sourcify.dev/97/0x6389bD560445f21Dd697c3E4A033448DA7681Eb7) | What a creator pastes into OpenFour |
 | Sailmaker | [`0x94feE34b08E45EeC31f6628dC4880c16BB377C9a`](https://testnet.bscscan.com/address/0x94feE34b08E45EeC31f6628dC4880c16BB377C9a) | [source](https://repo.sourcify.dev/97/0x94feE34b08E45EeC31f6628dC4880c16BB377C9a) | Makes one sealed token per memecoin |
-| SealedMeme (sGHOST) | [`0xcBaB24a2066455a3D87A4836e9b34486122De60C`](https://testnet.bscscan.com/address/0xcBaB24a2066455a3D87A4836e9b34486122De60C) | [source](https://repo.sourcify.dev/97/0xcBaB24a2066455a3D87A4836e9b34486122De60C) | ERC-7984 wrapper of the demo token |
-| TestTap | [`0x26e829DD76B21923390D3a6a8eAc362B8Ac33f0f`](https://testnet.bscscan.com/address/0x26e829DD76B21923390D3a6a8eAc362B8Ac33f0f) | [source](https://repo.sourcify.dev/97/0x26e829DD76B21923390D3a6a8eAc362B8Ac33f0f) | Hands visitors test tokens |
-| Demo vault | [`0x223d4FC51d13706b8E1E777963df95EeEB37f26a`](https://testnet.bscscan.com/address/0x223d4FC51d13706b8E1E777963df95EeEB37f26a) | | $GHOST's royalties, cloned from the template by OpenFour |
-| $GHOST | [`0x60076F5de2E615Fe7DA6b10Be8344b4CF6685E6a`](https://testnet.bscscan.com/address/0x60076F5de2E615Fe7DA6b10Be8344b4CF6685E6a) | | Demo memecoin with a 3% trade royalty, launched on OpenFour |
+| SealedMeme (sGHOST) | [`0xa769D54e88859f2fd61988Ff4C64E29c8c8Ac128`](https://testnet.bscscan.com/address/0xa769D54e88859f2fd61988Ff4C64E29c8c8Ac128) | [source](https://repo.sourcify.dev/97/0xa769D54e88859f2fd61988Ff4C64E29c8c8Ac128) | ERC-7984 wrapper of the demo token |
+| TestTap | [`0xF950F2a944e25e057f14B1853eC0d02E96E7Db14`](https://testnet.bscscan.com/address/0xF950F2a944e25e057f14B1853eC0d02E96E7Db14) | [source](https://repo.sourcify.dev/97/0xF950F2a944e25e057f14B1853eC0d02E96E7Db14) | Hands visitors test tokens |
+| Demo vault | [`0x498c4DFEc9EE0214294F526cC5f2431275Ad7041`](https://testnet.bscscan.com/address/0x498c4DFEc9EE0214294F526cC5f2431275Ad7041) | | $GHOST's royalties, cloned from the template by OpenFour |
+| $GHOST | [`0x6cA6108dDcA3fC6E0535aE3Eee329d01c145ee92`](https://testnet.bscscan.com/address/0x6cA6108dDcA3fC6E0535aE3Eee329d01c145ee92) | | Demo memecoin with a 3% trade royalty, launched on OpenFour |
 
-A full mutiny with real FHE, run on 2026-12-25. The captain was the wallet that launched the token, and a different wallet
-took over:
+A full mutiny with real FHE, run on 2026-12-25 with five wallets of ours. The captain was the wallet that launched the
+token, and the wallet that took over never voted:
 
-| Step | Transaction |
-|---|---|
-| Token launched with Mutiny as its royalty vault | [createToken](https://testnet.bscscan.com/tx/0x5a9bddf88c905405789280bdc1a9f5a4baf0f0d0dcc0f3662fb55a673ea01640) |
-| Muster opened with four seals | [openMuster](https://testnet.bscscan.com/tx/0xec140ad5ee79b619ff83f3b620ab6610a9f542854d40a15b2912b11b8648075e) |
-| Two ballots, one real and one empty | [first](https://testnet.bscscan.com/tx/0x98b00ee0e4b3f68843a40c8451b20539b516c8a4cd96d79e32529addfd8b357b), [second](https://testnet.bscscan.com/tx/0xb79dcedb356e7f996f92924f057a3269b8ecadd7dc09f7fbbf9b784003e9f3c1) |
-| Closed and compared under encryption | [closeMuster](https://testnet.bscscan.com/tx/0x020e023d308727c445308cf389ec318437ad8bdde9071547aa10c19057ffe3c6) |
-| Zama's signed result accepted: seat 2 | [settle](https://testnet.bscscan.com/tx/0x37a6f671577ee1b2889c2264c24d2eca0e2b83448c5c2d9582be5c82a2305f80) |
-| The nominee becomes captain | [takeHelm](https://testnet.bscscan.com/tx/0xc7a59e77ccd6d790f60440fc5afaf97f7c76e40e39d1265d9e4b310102475330) |
+| Step | Wallet | Transaction |
+|---|---|---|
+| Token launched with Mutiny as its royalty vault | `0xf0Bb…` | [createToken](https://testnet.bscscan.com/tx/0xf4cc690abdad2da9563e4510114d3441654d091c6192f935752759b4fab57a6c) |
+| Muster opened with four hidden nominees | `0x4Cc6…` | [openMuster](https://testnet.bscscan.com/tx/0x35f2f435f9e2394565c13053b85ade66510ec65db069cc456841345b5c816f68) |
+| Ballot, 60M on seat 2 | `0x60D0…` | [castBallot](https://testnet.bscscan.com/tx/0xc8cbbca7e99daf9b0844e0d5de9e466c4fb7461c75ce66ed01e72294738cf8bb) |
+| Ballot, 60M on seat 2 | `0x4F95…` | [castBallot](https://testnet.bscscan.com/tx/0x881c78f395cb871de4fab71b13d5baa04651985b3e51f76de7d2e1cafefd7578) |
+| Ballot, **empty** | `0x4Cc6…` | [castBallot](https://testnet.bscscan.com/tx/0x9cc74b0d7299e1751402046584924ac40275e4d64613ed7b65200cc7999161d0) |
+| Closed and compared under encryption | `0x60D0…` | [closeMuster](https://testnet.bscscan.com/tx/0x84518e02a67f32f5117e4448cede43afb7b6cf48f737b2f2cc5c3139fecaf8e1) |
+| Zama's signed result accepted: seat 2 | `0x60D0…` | [settle](https://testnet.bscscan.com/tx/0x9528ea5c80e11031146706d62d0aff1a7ffe643de5b5769348a302546b5528a4) |
+| The nominee shows up and becomes captain | `0x3223…` | [takeHelm](https://testnet.bscscan.com/tx/0xcb34d30fb7a1777daf6883527a382231b2df9ba4a43454b656f5b82214d5f4df) |
+
+We are telling you which ballot was empty. The chain does not. Each voter had sealed 120M, so the public amounts allow any
+split. The last real ballot used 1,099,858 gas and the empty one 1,099,834. The 24 gas between them is two zero bytes in the
+random ciphertext. (The first ballot of any muster costs more because it fills empty storage.)
 
 The demo vault uses a 1% quorum and votes of about 10 minutes, so that one visitor can go through every step alone. A real
 token should ask for much more.
