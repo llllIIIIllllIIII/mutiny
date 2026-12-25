@@ -307,20 +307,40 @@ contract MutinyTest is TestFhevm {
         assertEq(captain.balance, 7 ether);
     }
 
-    function test_overlappingMusterGoesStaleOnceSomeoneTakesTheHelm() public {
+    /// Two crews win at once. The second one to show up must not undo the first.
+    function test_overlappingWinnerGoesStaleOnceSomeoneTakesTheHelm() public {
+        address dee = makeAddr("dee");
+        _fund(dee, 120_000_000);
         uint256 first = _open();
         uint256 second = _open();
         _vote(first, ana, 60_000_000, 2);
         _vote(first, bo, 50_000_000, 2);
+        _vote(second, dee, 120_000_000, 2);
         assertEq(_count(first), 2);
-        vm.startPrank(ana);
-        mutiny.reclaim(first);
-        vm.stopPrank();
+        assertEq(_countNow(second), 2);
+        assertEq(vault.holds(), 2);
+
         vm.prank(nominee);
         mutiny.takeHelm(first, SALT);
+        vm.prank(nominee);
+        vm.expectRevert(Mutiny.StaleMuster.selector);
+        mutiny.takeHelm(second, SALT);
 
-        mutiny.closeMuster(second); // no ballots: settles without touching FHE
-        assertEq(uint8(mutiny.musters(second).phase), uint8(Mutiny.Phase.Quiet));
+        // Still one hold, until anyone clears the stale win. No need to wait for the window.
+        vm.prank(nominee);
+        vm.expectRevert(MutinyVault.HoldLocked.selector);
+        vault.draw(address(0), nominee);
+        mutiny.forfeitHelm(second);
+        vm.prank(nominee);
+        vault.draw(address(0), nominee);
+        assertEq(nominee.balance, 7 ether);
+    }
+
+    function test_musterWithoutBallotsNeverTouchesTheHold() public {
+        uint256 id = _open();
+        vm.warp(block.timestamp + LENGTH);
+        mutiny.closeMuster(id);
+        assertEq(uint8(mutiny.musters(id).phase), uint8(Mutiny.Phase.Quiet));
         assertEq(vault.holds(), 0);
     }
 
