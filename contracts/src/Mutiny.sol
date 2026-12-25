@@ -18,18 +18,24 @@ import {SealedMeme, Sailmaker} from "./SealedMeme.sol";
 ///
 /// @dev Who can decrypt what:
 ///      - a ballot's weight: the voter, and nobody else
-///      - a ballot's choice: nobody. It is never stored and no one is granted access
+///      - a ballot's seat: nobody through this contract. It is never stored and never shared. A voter
+///        can still keep and publish their own copy, so this is not bribery-proof
 ///      - the four running tallies: nobody, ever, including after a win
+///      - the heaviest weight of a watch: nobody. It only decides between rival musters
 ///      - the outcome (0..4): everyone, but only after the muster closes
 contract Mutiny is ZamaMultiChainConfig {
     uint8 public constant SEATS = 4;
     /// @notice How long a winner has to take the helm before the captain can draw again.
     uint40 public constant HELM_WINDOW = 3 days;
+    /// @notice How long to wait for a decryption proof before the hold can be released without one.
+    uint40 public constant COUNT_WINDOW = 7 days;
+    /// @notice Longest muster length accepted from a vault. Voters' tokens are locked until the close.
+    uint32 public constant MAX_MUSTER = 30 days;
 
     enum Phase {
         None,
         Open, // taking ballots
-        Counting, // outcome is encrypted, waiting for its decryption proof
+        Counting, // outcome is encrypted, waiting for its decryption proof until `helmDeadline`
         Quiet, // no nominee reached quorum. Nothing else is known
         Carried, // a nominee won and may take the helm
         Done // helm taken, expired, or overtaken by a newer captain
@@ -54,6 +60,16 @@ contract Mutiny is ZamaMultiChainConfig {
     mapping(uint256 id => bytes32[SEATS]) private _seals;
     mapping(uint256 id => euint64[SEATS]) private _tally;
     mapping(uint256 id => mapping(address voter => euint64)) private _locked;
+    /// @dev At some ballot, enough sealed tokens existed to make a quorum possible.
+    mapping(uint256 id => bool) private _reachable;
+
+    /// @dev Musters on one vault that close together form a watch and compete by weight. Heaviest
+    ///      so far in each watch, encrypted.
+    mapping(address vault => mapping(uint40 closesAt => euint64)) private _heaviest;
+    /// @dev Where a muster stands against others on its vault: later watch first, then later close.
+    mapping(uint256 id => uint256) private _rank;
+    mapping(address vault => uint256) private _helmRank;
+    uint64 private _closings;
 
     event MusterOpened(uint256 indexed id, address indexed vault, uint64 quorum, uint40 closesAt, bytes32[SEATS] seals);
     /// @dev Says that a ballot was cast. Says nothing about whether it carried any weight.
@@ -77,6 +93,7 @@ contract Mutiny is ZamaMultiChainConfig {
     error StaleMuster();
     error NothingLocked();
     error QuorumTooSmall();
+    error MusterTooLong();
 
     constructor(Sailmaker sailmaker_) {
         sailmaker = sailmaker_;
@@ -85,12 +102,20 @@ contract Mutiny is ZamaMultiChainConfig {
     // ─── Opening ────────────────────────────────────────────────────────────────
 
     /// @notice Open a muster on `vault`. Anyone can, for any reason, so an open muster proves nothing.
-    /// @param seals One per seat, from `sealFor`. Fill unused seats with random bytes: they look the
-    ///        same as real ones, so the number of nominees stays hidden too.
+    /// @dev All musters on a vault close at shared moments, every `musterSeconds`, so a muster lasts
+    ///      between half and one and a half lengths. Rivals that close together are ranked by weight.
+    ///      Without this, a captain could rush a small muster of their own through first and void a
+    ///      much bigger one.
+    /// @param seals One per seat, from `sealFor`. With fewer than four nominees, repeat them with a
+    ///        fresh salt each. Do not leave a seat nobody can claim: a captain could pile weight on it
+    ///        and win for no one. Seals look alike, so the number of nominees stays hidden.
     function openMuster(IMutinyVault vault, bytes32[SEATS] calldata seals) external returns (uint256 id) {
         if (vault.mutiny() != address(this)) revert NotAMutinyVault();
         address token = vault.taxVaultToken();
         SealedMeme sealedToken = sailmaker.seal(token);
+
+        uint32 length = vault.musterSeconds();
+        if (length > MAX_MUSTER) revert MusterTooLong();
 
         uint256 quorum = (IERC20(token).totalSupply() * vault.quorumBps()) / 10_000 / sealedToken.rate();
         if (quorum == 0) revert QuorumTooSmall();
@@ -101,11 +126,18 @@ contract Mutiny is ZamaMultiChainConfig {
         m.sealedToken = sealedToken;
         m.quorum = SafeCast.toUint64(quorum);
         m.openedAt = uint40(block.timestamp);
-        m.closesAt = uint40(block.timestamp) + vault.musterSeconds();
+        m.closesAt = nextClose(length);
         m.phase = Phase.Open;
         _seals[id] = seals;
 
         emit MusterOpened(id, address(vault), m.quorum, m.closesAt, seals);
+    }
+
+    /// @notice When a muster of this length would close if it opened now.
+    function nextClose(uint32 length) public view returns (uint40) {
+        uint256 end = (block.timestamp / length + 1) * length;
+        if (end - block.timestamp < length / 2) end += length;
+        return uint40(end);
     }
 
     /// @notice The seal that hides a nominee until they win.
@@ -118,7 +150,8 @@ contract Mutiny is ZamaMultiChainConfig {
     /// @notice Lock encrypted weight behind an encrypted seat (1..4). Any other seat backs nobody.
     /// @dev Needs `sealedToken.setOperator(mutiny, until)` first. Asking for more than you hold moves
     ///      zero, by ERC-7984 rules, and looks identical on chain. Call it as often as you like: a
-    ///      zero-weight ballot is free cover for everyone else.
+    ///      zero-weight ballot is cover for everyone else. It only works as cover from a wallet that
+    ///      has held sealed tokens. A wallet that never did has a balance everyone knows is zero.
     function castBallot(
         uint256 id,
         externalEuint64 weightInput,
@@ -147,12 +180,15 @@ contract Mutiny is ZamaMultiChainConfig {
         FHE.allow(locked, msg.sender);
         _locked[id][msg.sender] = locked;
 
+        if (!_reachable[id]) _reachable[id] = m.sealedToken.inferredTotalSupply() >= m.quorum;
+
         m.ballots++;
         emit BallotCast(id, msg.sender);
     }
 
     /// @notice Take your weight back once the muster's time is up.
-    /// @dev Depends on nothing but the clock. No keeper, captain or decryption service can trap it.
+    /// @dev Waits for the clock and nothing else in this contract: no captain, keeper or decryption
+    ///      proof is involved. Like any FHE call, it needs Zama's host contracts to be running.
     function reclaim(uint256 id) external {
         Muster storage m = _get(id);
         if (block.timestamp < m.closesAt) revert MusterStillOpen();
@@ -172,7 +208,8 @@ contract Mutiny is ZamaMultiChainConfig {
         if (m.phase != Phase.Open) revert WrongPhase(m.phase);
         if (block.timestamp < m.closesAt) revert MusterStillOpen();
 
-        if (m.ballots == 0) {
+        // Nobody could have won, so there is nothing to decrypt and no reason to pause the captain.
+        if (!_reachable[id]) {
             m.phase = Phase.Quiet;
             emit AllQuiet(id);
             return;
@@ -185,12 +222,26 @@ contract Mutiny is ZamaMultiChainConfig {
             best = FHE.select(ahead, _tally[id][i], best);
             leader = FHE.select(ahead, FHE.asEuint8(i + 1), leader);
         }
-        euint8 outcome = FHE.select(FHE.ge(best, m.quorum), leader, FHE.asEuint8(0));
+
+        ebool wins = FHE.ge(best, m.quorum);
+        address vault = address(m.vault);
+        euint64 heaviest = _heaviest[vault][m.closesAt];
+        if (FHE.isInitialized(heaviest)) {
+            ebool heavier = FHE.gt(best, heaviest);
+            wins = FHE.and(wins, heavier);
+            best = FHE.select(heavier, best, heaviest);
+        }
+        FHE.allowThis(best);
+        _heaviest[vault][m.closesAt] = best;
+        _rank[id] = (uint256(m.closesAt) << 64) | ++_closings;
+
+        euint8 outcome = FHE.select(wins, leader, FHE.asEuint8(0));
         FHE.allowThis(outcome);
         FHE.makePubliclyDecryptable(outcome);
 
         m.outcome = outcome;
         m.phase = Phase.Counting;
+        m.helmDeadline = uint40(block.timestamp) + COUNT_WINDOW;
         m.vault.lockHold();
         emit MusterClosed(id, outcome);
     }
@@ -224,21 +275,23 @@ contract Mutiny is ZamaMultiChainConfig {
         Muster storage m = _get(id);
         if (m.phase != Phase.Carried) revert WrongPhase(m.phase);
         if (block.timestamp > m.helmDeadline) revert HelmExpired();
-        if (m.openedAt <= m.vault.captainSince()) revert StaleMuster();
+        if (_isStale(id, m)) revert StaleMuster();
         if (sealFor(address(m.vault), msg.sender, salt) != _seals[id][m.result - 1]) revert WrongSeal();
 
         m.phase = Phase.Done;
+        _helmRank[address(m.vault)] = _rank[id];
         m.vault.releaseHold();
         m.vault.replaceCaptain(msg.sender);
         emit HelmTaken(id, msg.sender);
     }
 
-    /// @notice Release the hold if the winner never showed up, or another muster got there first.
+    /// @notice Release the hold if the winner never showed up, a heavier or later muster took the helm
+    ///         first, or no decryption proof ever arrived.
+    /// @dev A losing captain cannot use the last case to dodge a result: anyone can settle, for a week.
     function forfeitHelm(uint256 id) external {
         Muster storage m = _get(id);
-        if (m.phase != Phase.Carried) revert WrongPhase(m.phase);
-        bool stale = m.openedAt <= m.vault.captainSince();
-        if (!stale && block.timestamp <= m.helmDeadline) revert HelmStillClaimable();
+        if (m.phase != Phase.Carried && m.phase != Phase.Counting) revert WrongPhase(m.phase);
+        if (!_isStale(id, m) && block.timestamp <= m.helmDeadline) revert HelmStillClaimable();
         m.phase = Phase.Done;
         m.vault.releaseHold();
         emit HelmForfeited(id);
@@ -268,7 +321,8 @@ contract Mutiny is ZamaMultiChainConfig {
         return _tally[id];
     }
 
-    /// @notice Everything a worried captain can learn while a muster is open.
+    /// @notice What a worried captain can read here while a muster is open. Seal amounts are public per
+    ///         address too, so they can also add up the ceilings of the wallets that cast ballots.
     /// @return ballots Ballots cast, including empty ones.
     /// @return ceiling The most weight that could exist: every sealed token there is. A captain who
     ///         sees this below quorum knows they are safe, so holders should seal early and widely.
@@ -276,6 +330,11 @@ contract Mutiny is ZamaMultiChainConfig {
     function captainsView(uint256 id) external view returns (uint32 ballots, uint256 ceiling, uint64 quorum) {
         Muster storage m = _get(id);
         return (m.ballots, m.sealedToken.inferredTotalSupply(), m.quorum);
+    }
+
+    /// @dev A muster loses its claim once one that ranks above it on the same vault has taken the helm.
+    function _isStale(uint256 id, Muster storage m) private view returns (bool) {
+        return _rank[id] < _helmRank[address(m.vault)];
     }
 
     function _get(uint256 id) private view returns (Muster storage) {

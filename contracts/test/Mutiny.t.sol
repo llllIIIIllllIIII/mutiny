@@ -92,8 +92,18 @@ contract MutinyTest is TestFhevm {
     }
 
     function _count(uint256 id) internal returns (uint8 result) {
-        vm.warp(block.timestamp + LENGTH);
+        _toTheClose(id);
         return _countNow(id);
+    }
+
+    function _toTheClose(uint256 id) internal {
+        vm.warp(mutiny.musters(id).closesAt);
+    }
+
+    function _sealAll(address who) internal view returns (bytes32[4] memory seals) {
+        for (uint256 i = 0; i < 4; i++) {
+            seals[i] = mutiny.sealFor(address(vault), who, bytes32(i));
+        }
     }
 
     function _balance(string memory who) internal returns (uint64) {
@@ -206,6 +216,34 @@ contract MutinyTest is TestFhevm {
         assertEq(lastHCU().transaction, real);
     }
 
+    /// A known limit: a wallet that never held sealed tokens cannot bluff. One hidden transfer, even of
+    /// nothing, gives it a balance nobody can rule out.
+    function test_coverOnlyWorksFromAWalletThatWasSentSealedTokens() public {
+        address fresh = makeAddr("fresh");
+        vm.prank(fresh);
+        sealedMeme.setOperator(address(mutiny), type(uint48).max);
+        uint256 id = _open();
+        _vote(id, cy, 1, 1);
+
+        assertEq(euint64.unwrap(sealedMeme.confidentialBalanceOf(fresh)), bytes32(0));
+        uint256 before = vm.snapshotState();
+        resetHCU();
+        _vote(id, fresh, 0, 0);
+        uint256 bluff = lastHCU().transaction;
+        vm.revertToState(before);
+
+        EncryptedInput memory nothing = encryptValues(tvUint64(0), address(sealedMeme), ana);
+        vm.prank(ana);
+        sealedMeme.confidentialTransfer(fresh, nothing.externalEuint64At(0), nothing.inputProof());
+        resetHCU();
+        _vote(id, fresh, 0, 0);
+        uint256 cover = lastHCU().transaction;
+        resetHCU();
+        _vote(id, ana, 60_000_000, 2);
+        assertEq(cover, lastHCU().transaction);
+        assertLt(bluff, cover);
+    }
+
     function test_askingForMoreThanYouHoldMovesNothing() public {
         uint256 id = _open();
         _vote(id, ana, 60_000_001, 2);
@@ -242,7 +280,7 @@ contract MutinyTest is TestFhevm {
         vm.expectRevert(Mutiny.MusterStillOpen.selector);
         mutiny.reclaim(id);
 
-        vm.warp(block.timestamp + LENGTH); // never closed, never settled
+        _toTheClose(id); // never closed, never settled
         vm.prank(ana);
         mutiny.reclaim(id);
         assertEq(_balance("ana"), 60_000_000 * M);
@@ -256,7 +294,7 @@ contract MutinyTest is TestFhevm {
         uint256 id = _open();
         _vote(id, ana, 60_000_000, 2);
         _vote(id, bo, 50_000_000, 2);
-        vm.warp(block.timestamp + LENGTH);
+        _toTheClose(id);
         vm.prank(ana);
         mutiny.reclaim(id);
         assertEq(_countNow(id), 2);
@@ -267,7 +305,7 @@ contract MutinyTest is TestFhevm {
     function test_forgedOutcomeIsRejected() public {
         uint256 id = _open();
         _vote(id, ana, 60_000_000, 2);
-        vm.warp(block.timestamp + LENGTH);
+        _toTheClose(id);
         mutiny.closeMuster(id);
         (, bytes memory proof) = decryptPublicWithSignatures(mutiny.musters(id).outcome);
         vm.expectRevert();
@@ -307,38 +345,126 @@ contract MutinyTest is TestFhevm {
         assertEq(captain.balance, 7 ether);
     }
 
-    /// Two crews win at once. The second one to show up must not undo the first.
-    function test_overlappingWinnerGoesStaleOnceSomeoneTakesTheHelm() public {
+    /// The captain answers a big mutiny with a small one of their own, and gets every step in first.
+    function test_captainCannotVoidABiggerMutinyWithASmallOne() public {
         address dee = makeAddr("dee");
-        _fund(dee, 120_000_000);
-        uint256 first = _open();
-        uint256 second = _open();
-        _vote(first, ana, 60_000_000, 2);
-        _vote(first, bo, 50_000_000, 2);
-        _vote(second, dee, 120_000_000, 2);
-        assertEq(_count(first), 2);
-        assertEq(_countNow(second), 2);
-        assertEq(vault.holds(), 2);
+        address puppet = makeAddr("puppet");
+        _fund(dee, 100_000_000);
+        uint256 mutineers = _open();
+        vm.prank(captain);
+        uint256 decoy = mutiny.openMuster(IMutinyVault(address(vault)), _sealAll(puppet));
+        assertEq(mutiny.musters(decoy).closesAt, mutiny.musters(mutineers).closesAt);
+        _vote(mutineers, ana, 60_000_000, 2);
+        _vote(mutineers, bo, 50_000_000, 2);
+        _vote(decoy, dee, 100_000_000, 1);
 
+        assertEq(_count(decoy), 1);
+        assertEq(_countNow(mutineers), 2);
+        vm.prank(puppet);
+        mutiny.takeHelm(decoy, bytes32(0));
+
+        // The hold is still locked for the heavier muster, and its nominee takes over anyway.
+        vm.prank(puppet);
+        vm.expectRevert(MutinyVault.HoldLocked.selector);
+        vault.draw(address(0), puppet);
         vm.prank(nominee);
-        mutiny.takeHelm(first, SALT);
-        vm.prank(nominee);
+        mutiny.takeHelm(mutineers, SALT);
+        assertEq(vault.captain(), nominee);
+        assertEq(vault.holds(), 0);
+    }
+
+    function test_lighterRivalReadsAsQuietWhenCountedSecond() public {
+        address dee = makeAddr("dee");
+        _fund(dee, 100_000_000);
+        uint256 heavy = _open();
+        uint256 light = _open();
+        _vote(heavy, ana, 60_000_000, 2);
+        _vote(heavy, bo, 50_000_000, 2);
+        _vote(light, dee, 100_000_000, 2);
+        assertEq(_count(heavy), 2);
+        assertEq(_countNow(light), 0);
+    }
+
+    function test_lighterWinnerGoesStaleOnceTheHeavierTakesTheHelm() public {
+        address dee = makeAddr("dee");
+        _fund(dee, 100_000_000);
+        uint256 light = _open();
+        uint256 heavy = _open();
+        _vote(light, dee, 100_000_000, 2);
+        _vote(heavy, ana, 60_000_000, 2);
+        _vote(heavy, bo, 50_000_000, 2);
+        assertEq(_count(light), 2);
+        assertEq(_countNow(heavy), 2);
+
+        vm.startPrank(nominee);
+        mutiny.takeHelm(heavy, SALT);
         vm.expectRevert(Mutiny.StaleMuster.selector);
-        mutiny.takeHelm(second, SALT);
-
-        // Still one hold, until anyone clears the stale win. No need to wait for the window.
-        vm.prank(nominee);
+        mutiny.takeHelm(light, SALT);
         vm.expectRevert(MutinyVault.HoldLocked.selector);
         vault.draw(address(0), nominee);
-        mutiny.forfeitHelm(second);
-        vm.prank(nominee);
+        mutiny.forfeitHelm(light); // stale, so no need to wait for the window
         vault.draw(address(0), nominee);
+        vm.stopPrank();
         assertEq(nominee.balance, 7 ether);
+    }
+
+    /// Weight piled on a seat nobody can claim would win for no one. Four seals for one nominee fix it.
+    function test_fourSealsForOneNominee_beatASpoiler() public {
+        address spoiler = makeAddr("spoiler");
+        _fund(spoiler, 200_000_000);
+        vm.prank(ana);
+        uint256 id = mutiny.openMuster(IMutinyVault(address(vault)), _sealAll(nominee));
+        _vote(id, ana, 60_000_000, 2);
+        _vote(id, bo, 50_000_000, 2);
+        _vote(id, spoiler, 200_000_000, 4);
+        assertEq(_count(id), 4);
+        vm.prank(nominee);
+        mutiny.takeHelm(id, bytes32(uint256(3)));
+        assertEq(vault.captain(), nominee);
+    }
+
+    function test_musterThatCouldNeverWinDoesNotPauseTheCaptain() public {
+        MutinyVault strict = _launch(captain, 2_000, LENGTH); // needs 200M, only 140M is sealed
+        vm.prank(cy);
+        uint256 id = mutiny.openMuster(IMutinyVault(address(strict)), _sealAll(cy));
+        _vote(id, cy, 0, 0);
+        _toTheClose(id);
+        mutiny.closeMuster(id);
+        assertEq(uint8(mutiny.musters(id).phase), uint8(Mutiny.Phase.Quiet));
+        assertEq(strict.holds(), 0);
+    }
+
+    function test_missingDecryptionProofCannotLockTheHoldForever() public {
+        uint256 id = _open();
+        _vote(id, ana, 60_000_000, 2);
+        _toTheClose(id);
+        mutiny.closeMuster(id);
+        vm.expectRevert(Mutiny.HelmStillClaimable.selector);
+        mutiny.forfeitHelm(id);
+
+        vm.warp(block.timestamp + 7 days + 1);
+        mutiny.forfeitHelm(id);
+        assertEq(vault.holds(), 0);
+    }
+
+    function test_vaultCannotLockVotersForYears() public {
+        vm.mockCall(address(vault), abi.encodeCall(IMutinyVault.musterSeconds, ()), abi.encode(type(uint32).max));
+        bytes32[4] memory seals = _sealAll(nominee);
+        vm.expectRevert(Mutiny.MusterTooLong.selector);
+        mutiny.openMuster(IMutinyVault(address(vault)), seals);
+    }
+
+    function testFuzz_musterLastsHalfToOneAndAHalfLengths(uint32 at, uint32 length) public {
+        length = uint32(bound(length, 5 minutes, 30 days));
+        vm.warp(uint256(at) + 1);
+        uint256 lasts = mutiny.nextClose(length) - block.timestamp;
+        assertGe(lasts, length / 2);
+        assertLt(lasts, uint256(length) * 3 / 2 + 1);
     }
 
     function test_musterWithoutBallotsNeverTouchesTheHold() public {
         uint256 id = _open();
-        vm.warp(block.timestamp + LENGTH);
+        _toTheClose(id);
         mutiny.closeMuster(id);
         assertEq(uint8(mutiny.musters(id).phase), uint8(Mutiny.Phase.Quiet));
         assertEq(vault.holds(), 0);
@@ -370,13 +496,13 @@ contract MutinyTest is TestFhevm {
     function test_lateBallotIsRefused() public {
         uint256 id = _open();
         (externalEuint64 w, externalEuint8 s, bytes memory proof) = _ballot(ana, 1, 1);
-        vm.warp(block.timestamp + LENGTH);
+        _toTheClose(id);
         vm.prank(ana);
         vm.expectRevert(Mutiny.MusterNotOpen.selector);
         mutiny.castBallot(id, w, s, proof);
     }
 
-    function test_ballotFitsInsideOneTransactionBudget() public {
+    function test_ballotAndCloseFitTheFheBudget() public {
         uint256 id = _open();
         _vote(id, cy, 1, 1);
         resetHCU();
@@ -385,6 +511,15 @@ contract MutinyTest is TestFhevm {
         assertLt(hcu.transaction, 20_000_000);
         emit log_named_uint("ballot HCU", hcu.transaction);
         emit log_named_uint("ballot HCU depth", hcu.maxHandle);
+
+        _toTheClose(id);
+        resetHCU();
+        mutiny.closeMuster(id);
+        hcu = lastHCU();
+        assertLt(hcu.transaction, 20_000_000);
+        assertLt(hcu.maxHandle, 5_000_000);
+        emit log_named_uint("close HCU", hcu.transaction);
+        emit log_named_uint("close HCU depth", hcu.maxHandle);
     }
 
     // ─── Bounds ─────────────────────────────────────────────────────────────────

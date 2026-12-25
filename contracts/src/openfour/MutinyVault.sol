@@ -38,7 +38,7 @@ contract MutinyVault is BaseTaxVault {
 
     /// @notice Who can draw the royalties right now.
     address public captain;
-    /// @notice When the current captain took over. Musters opened before this are void.
+    /// @notice When the current captain took over by launch or mutiny.
     uint40 public captainSince;
     /// @notice Share of total supply that must back one nominee.
     uint16 public quorumBps;
@@ -158,9 +158,8 @@ contract MutinyVault is BaseTaxVault {
         if (msg.sender != captain) revert NotCaptain();
         if (to == address(0)) revert ZeroAddress();
         emit CaptainChanged(msg.sender, to, false);
+        // Open musters are not affected. A captain cannot dodge one by moving to a second wallet.
         captain = to;
-        // `captainSince` is left alone on purpose. Otherwise a captain could void every open
-        // muster by handing the helm to a second wallet of their own.
     }
 
     // ─── Mutiny ─────────────────────────────────────────────────────────────────
