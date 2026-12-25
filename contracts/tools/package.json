@@ -1,0 +1,13 @@
+{
+  "name": "mutiny-tools",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "deploy": "node deploy.mjs",
+    "launch": "node launch.mjs"
+  },
+  "dependencies": {
+    "ethers": "^6.15.0",
+    "viem": "^2.38.0"
+  }
+}
