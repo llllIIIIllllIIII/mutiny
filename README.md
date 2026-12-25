@@ -11,7 +11,7 @@ engine. A creator adds it at launch. Holders can then vote for a new captain wit
 the contract decrypts one number: 0 means nothing happened, 1 to 4 is the seat that won. Vote totals are never decrypted,
 not even after a win.
 
-**Website:** SITE_URL · **Video:** VIDEO_URL
+**Website:** https://lllliiiilllliiii.github.io/mutiny/
 
 ![The same vote as seen by a holder, the captain and the chain](docs/img/rehearsal.png)
 
