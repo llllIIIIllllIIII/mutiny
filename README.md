@@ -34,8 +34,8 @@ cd web && npm ci && npm run dev
 
 ## Why Four.meme would want it
 
-A token whose creator left has no one working on it, so trading fades, and with it the fees that Four.meme, the holders and
-BNB Chain live on. Community takeovers already happen, but the new team starts without the royalties. With this template:
+A token whose creator left has no one working on it, so trading fades, and with it the fees that Four.meme and BNB
+Chain earn. Community takeovers already happen, but the new team starts without the royalties. With this template:
 
 - **Holders have a reason to stay.** The income that pays for the work can move to whoever does the work.
 - **Creators have something to show.** Launching with it says: if I leave, you can replace me.
@@ -126,6 +126,9 @@ token, and the wallet that took over never voted:
 We are telling you which ballot was empty. The chain does not. Each voter had sealed 120M, so the public amounts allow any
 split. The last real ballot used 1,099,858 gas and the empty one 1,099,834. The 24 gas between them is two zero bytes in the
 random ciphertext. (The first ballot of any muster costs more because it fills empty storage.)
+
+The vote in the video is the next one on the same vault: four ballots, one of them empty, and
+[seat 2 again](https://testnet.bscscan.com/tx/0x6ba868e95395e7b29bb3ad16724effdae8de8527bdca25e1518998f61ffce788).
 
 The demo vault uses a 1% quorum and votes of about 10 minutes, so that one visitor can go through every step alone. A real
 token should ask for much more.
