@@ -1,0 +1,12 @@
+node_modules/
+dist/
+out/
+cache/
+artifacts/
+broadcast/
+.env
+.env.*
+!.env.example
+.secrets/
+.sprints/
+*.log
