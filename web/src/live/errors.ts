@@ -12,6 +12,7 @@ const SENTENCES: Record<string, string> = {
   HelmExpired: "The three days to take the helm have passed. Release the hold instead.",
   HelmStillClaimable: "It is too early to release the hold: the count or the winner still has time.",
   StaleMuster: "A heavier or later muster already took the helm, so this one no longer counts.",
+  RivalNotClosed: "Another muster closed at the same moment and has not been counted. Close it first.",
   NothingLocked: "You have nothing locked in this muster.",
   MusterTooLong: "That vault asks for musters longer than 30 days.",
   AlreadyServed: "This wallet already had its helping of test tokens.",
@@ -23,6 +24,7 @@ const SENTENCES: Record<string, string> = {
   ERC20InsufficientBalance: "You do not hold that many unsealed tokens.",
   ERC20InsufficientAllowance: "The sealed token is not approved to take your tokens yet. Try sealing again.",
   ERC7984UnauthorizedSpender: "Mutiny is not approved to move your sealed tokens yet. Try again.",
+  InvalidUnwrapRequest: "This unsealing is already finished.",
   ERC7984ZeroBalance: "You have no sealed tokens yet. Seal some first.",
 };
 

@@ -1,6 +1,7 @@
 # Mutiny
 
-**Take the royalties away from a memecoin creator who left, without them seeing it coming.**
+**Take the royalties away from a memecoin creator who left. They can see that a vote is open. They cannot see whether it is
+winning.**
 
 When a creator walks away, every trade still pays them. Holders who want to take over have to organise in a public chat,
 where the creator can read along, sell into it, or come back just long enough to stall.
@@ -10,13 +11,15 @@ engine. A creator adds it at launch. Holders can then vote for a new captain wit
 the contract decrypts one number: 0 means nothing happened, 1 to 4 is the seat that won. Vote totals are never decrypted,
 not even after a win.
 
+**Website:** @@SITE@@ · **Video:** @@VIDEO@@
+
 ![The same vote as seen by a holder, the captain and the chain](docs/img/rehearsal.png)
 
 ## Try it
 
 | | |
 |---|---|
-| **Website** | Open it and you are in the **Rehearsal**, a simulation in your browser. It takes two minutes and needs no wallet. |
+| **Rehearsal** | The website opens on it. A simulation in your browser, with no wallet and no real encryption. It takes two minutes. |
 | **BNB testnet** | Switch to **BNB testnet** at the top right. Connect a wallet with a little tBNB, press **Get test GHOST** and run a real encrypted vote. Votes last 5 to 15 minutes. |
 
 Run it yourself with Node 22 and [Foundry](https://getfoundry.sh) 1.7:
@@ -29,7 +32,19 @@ cd contracts && npm ci --legacy-peer-deps && npm test
 cd web && npm ci && npm run dev
 ```
 
+## Why Four.meme would want it
+
+A token whose creator left has no one working on it, so trading fades, and with it the fees that Four.meme, the holders and
+BNB Chain live on. Community takeovers already happen, but the new team starts without the royalties. With this template:
+
+- **Holders have a reason to stay.** The income that pays for the work can move to whoever does the work.
+- **Creators have something to show.** Launching with it says: if I leave, you can replace me.
+- **OpenFour changes nothing.** It is a normal `ForwardVault` template that a creator pastes in at launch.
+
 ## How it works
+
+The words used here: a **muster** is one vote. The **captain** is whoever receives the royalties, at first the creator. A
+**seat** is a hidden candidate. The **hold** is the money waiting in the vault.
 
 ```mermaid
 flowchart LR
@@ -45,11 +60,13 @@ flowchart LR
 ```
 
 1. **Seal.** Holders wrap the memecoin into a confidential ERC-7984 token.
-2. **Open a muster.** Anyone can open one. It has four seats, each holding a hash that hides a nominee.
+2. **Open a muster.** Anyone can open one. It has four seats, each holding a hash that hides a nominee. The opener tells
+   people they trust, privately, which seat is whose, and gives them the salt to check it.
 3. **Cast.** A ballot is an encrypted weight and an encrypted seat. A seat of 0 backs nobody and serves as cover.
 4. **Close.** The contract compares the four encrypted totals, checks the best one against the quorum and against any rival
    muster closing at the same moment, and makes only the winning seat number decryptable.
-5. **Take the helm.** The winning nominee opens their seal and becomes captain. From then on the royalties are theirs.
+5. **Take the helm.** Once every rival of the same moment is closed, the winning nominee opens their seal and becomes
+   captain. From then on the royalties are theirs.
 
 The core of it, from [`Mutiny.closeMuster`](contracts/src/Mutiny.sol):
 
@@ -71,11 +88,11 @@ at the reveal. A zero-knowledge proof of the total needs someone who has seen ev
 |---|---|
 | Weight and seat of each ballot | Which address cast a ballot, and when |
 | Support per seat, before and after | How many tokens each address sealed |
-| How close a failed muster came | Total sealed supply, which caps the possible support |
-| Who the nominees are, until one wins | That a muster is open, and the winning seat |
+| How close a failed muster came | Total sealed supply, which caps the possible support, and any amount unsealed later |
+| Who the nominees are, until one wins | Who opened a muster, when it closes, and the winning seat |
 
-Public seal amounts let a determined captain work out some bounds, and voters can choose to reveal their own ballots, so
-this does not stop bribery. The full threat model, including what our own review broke and how we fixed it, is in
+"Hidden" means that the contract never decrypts it. Public seal amounts still let a determined captain work out some bounds,
+rival musters can narrow down a margin, and voters can choose to reveal their own ballots, so this does not stop bribery. The full threat model, including what our own review broke and how we fixed it, is in
 [docs/PRIVACY.md](docs/PRIVACY.md).
 
 ## Live on BNB Chain testnet
@@ -109,22 +126,23 @@ token should ask for much more.
 
 **One thing to know about this deployment.** OpenFour's public testnet contracts only accept launches signed by the
 platform. So `$GHOST` was launched through our own proxies of the same OpenFour implementation contracts, made with
-OpenFour's published `fork-from-chain` script. The fork test runs the same flow against OpenFour's own testnet core and
-replaces only that signer.
+OpenFour's published `fork-from-chain` script. The fork test runs the same flow against OpenFour's own testnet core. On
+the OpenFour side it replaces only that signer; encryption and decryption are simulated by Zama's test library there.
 
 ## Tests
 
 | Command | What it covers |
 |---|---|
-| `cd contracts && npm test` | 32 tests on Zama's local FHE stack: the full story, who can decrypt what, every attack in the threat model, and a fuzz test that compares results with a plain recount |
+| `cd contracts && npm test` | 35 tests on Zama's local FHE stack: the full story, who can decrypt what, every attack our review fixed, and a fuzz test that compares results with a plain recount |
 | `cd contracts && npm run test:fork` | A real OpenFour launch, trade, takeover and payout on a fork of BNB testnet |
-| `cd web && npm test` | 18 tests that hold the rehearsal to the same rules as the contract |
+| `cd web && npm test` | 28 tests: the rehearsal follows the contract's rules, and the log reader copes with weeks of history and a failing RPC |
 | `cd web && KEY_FILE=... node scripts/live-e2e.mjs` | The full flow on public testnet with real FHE |
 
 ## Using it on a token
 
-On the token creation page, choose the forward vault and paste the template address. OpenFour reads
-`moduleEncodeSchema()` and shows three fields:
+Today the template is on testnet only. Once there is one on BNB Chain: on the token creation page, choose **Unverified
+Royalty**, which Four.meme marks as unaudited, and paste the template address. OpenFour reads `moduleEncodeSchema()` and
+shows three fields:
 
 | Field | Meaning | Limits |
 |---|---|---|
@@ -132,13 +150,13 @@ On the token creation page, choose the forward vault and paste the template addr
 | Quorum | Share of total supply one nominee needs | 1% to 50% |
 | Muster length | How long votes last, roughly | 5 minutes to 30 days here. A mainnet template would start at 1 day |
 
-Pick the quorum with care: it is the price of a hostile takeover.
+Pick the quorum with care: whoever can lock that much across a close can take the royalties.
 
 ## Known limits
 
 - Not audited, testnet only.
 - A token must use this template from launch. It cannot be added later.
-- A captain can withdraw royalties right up to the close. The prize is the stream after it.
+- A captain can withdraw royalties until someone sends the close transaction. The prize is the stream after it.
 - Do not use it with tokens that pay rewards to holders by balance. Sealed tokens would lose them.
 - We tested the contract side of OpenFour. We have not launched through the four.meme website.
 - Encryption in the browser takes about 10 to 20 seconds.
@@ -152,8 +170,8 @@ Pick the quorum with care: it is the price of a hostile takeover.
 
 ## Next
 
-1. Submit the template through OpenFour's Builder Form.
-2. Go through the GoPlus review that OpenFour offers to accepted mechanisms.
+1. Submit the template to OpenFour for review, and get an outside audit.
+2. Let voters move sealed tokens to a second wallet from the website, which hides who can carry how much.
 3. Launch one token with it on BNB Chain.
 
 ## What is ours and what is not

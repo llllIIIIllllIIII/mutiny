@@ -9,7 +9,7 @@ import type { Backend, LogLine, Muster, Phase, Position, Seat, SealedNominee, St
 
 export const UNIT = 1_000_000n; // one whole token in sealed units (6 decimals)
 export const HELM_WINDOW = 3 * 24 * 60 * 60;
-const COUNT_WINDOW = 7 * 24 * 60 * 60;
+export const COUNT_WINDOW = 7 * 24 * 60 * 60;
 export const MUSTER_SECONDS = 3 * 24 * 60 * 60;
 const RATE = 10n ** 12n;
 const SUPPLY = 1_000_000_000n * UNIT;
@@ -98,6 +98,8 @@ export class RehearsalBackend implements Backend {
   private hold = (WEI * 184n) / 100n;
 
   private open = YOUR_TOKENS;
+  /** Everything you sealed (positive) or unsealed (negative). Public on chain. */
+  private moves: { at: number; amount: bigint }[] = [];
   private sealedBalance = 0n;
   private sealedHandle: Hex | null = null;
   private revealedSealed: Hex | null = null;
@@ -115,6 +117,8 @@ export class RehearsalBackend implements Backend {
   /** Heaviest weight per closing moment, and where each muster ranks. Mirrors the contract. */
   private heaviest = new Map<number, bigint>();
   private ranks = new Map<number, number>();
+  /** Musters per closing moment that could have won and are not closed yet. */
+  private uncounted = new Map<number, number>();
   private closings = 0;
   private helmRank = 0;
   private changed = false;
@@ -219,25 +223,26 @@ export class RehearsalBackend implements Backend {
     };
   }
 
-  /** Public: what an address has sealed in total. */
-  private sealedBy(who: Address): bigint {
-    return who === this.you ? YOUR_TOKENS - this.open : (this.crew.find((c) => c.address === who)?.sealed ?? 0n);
+  /** Public: what an address had sealed before a moment, less what it unsealed. */
+  private sealedBy(who: Address, before = Infinity): bigint {
+    if (who !== this.you) return this.crew.find((c) => c.address === who)?.sealed ?? 0n;
+    return this.moves.reduce((sum, m) => (m.at < before ? sum + m.amount : sum), 0n);
   }
 
-  private ceiling(): bigint {
+  /** All sealed tokens. Locked ones still count, so casting a ballot never moves this. */
+  private ceiling(before = Infinity): bigint {
     const crew = this.withCrew ? this.crew.reduce((sum, c) => sum + c.sealed, 0n) : 0n;
-    // Locked tokens are still sealed tokens, so casting a ballot never moves the ceiling.
-    const locked = this.entries.reduce((sum, e) => sum + (e.locked.get(this.you)?.amount ?? 0n), 0n);
-    return crew + this.sealedBalance + locked;
+    return crew + this.sealedBy(this.you, before);
   }
 
   async musters(): Promise<Muster[]> {
     this.advance();
-    const ceiling = this.ceiling();
     return this.entries
       .map((e, id) => {
         const voters = [...new Set(e.voters)];
-        return { ...e.data, ceiling, voters, reach: voters.reduce((sum, v) => sum + this.sealedBy(v), 0n), releasable: this.releasable(id) };
+        // What people seal or unseal after the close says nothing about this vote.
+        const end = e.data.closesAt;
+        return { ...e.data, ceiling: this.ceiling(end), voters, reach: voters.reduce((sum, v) => sum + this.sealedBy(v, end), 0n), releasable: this.releasable(id) };
       })
       .reverse();
   }
@@ -279,7 +284,7 @@ export class RehearsalBackend implements Backend {
   readonly pour = null;
 
   async reveal(musterId: number | null, step?: Step): Promise<{ sealed: bigint; locked: bigint }> {
-    await this.steps(step, "Pretend signature: proving this account is yours", "Decrypting your own balances");
+    await this.steps(step, "Pretend signature: proving this account is yours", "Pretending to decrypt your own balances");
     this.advance();
     const mine = musterId === null ? undefined : this.entries[musterId]?.locked.get(this.you);
     this.revealedSealed = this.sealedHandle;
@@ -292,12 +297,28 @@ export class RehearsalBackend implements Backend {
   async seal(amount: bigint, step?: Step): Promise<void> {
     if (amount <= 0n) throw new Error("Enter an amount above zero.");
     if (amount > this.open) throw new Error(`You only have ${whole(this.open)} unsealed GHOST. Enter that or less.`);
-    await this.steps(step, "Encrypting nothing yet: the sealed amount is public", "Wrapping your GHOST");
+    await this.steps(step, "The amount you seal is public", "Wrapping your GHOST");
     if (amount > this.open) throw new Error("Those tokens were already sealed.");
     this.open -= amount;
     this.sealedBalance += amount;
     this.sealedHandle = randomHex();
+    this.moves.push({ at: this.now(), amount });
     this.note(`${short(this.you)} sealed ${whole(amount)} GHOST`);
+    this.changed = true;
+    this.sync();
+  }
+
+  async unseal(amount: bigint, step?: Step): Promise<void> {
+    if (amount <= 0n) throw new Error("Enter an amount above zero.");
+    if (!this.sealedHandle) throw new Error("You have no sealed GHOST.");
+    await this.steps(step, "Asking to unseal. The amount becomes public", "Returning your plain GHOST");
+    // ERC-7984 rule: asking for more than you hold moves zero, and that zero is public too.
+    const moved = amount <= this.sealedBalance ? amount : 0n;
+    this.sealedBalance -= moved;
+    this.open += moved;
+    this.sealedHandle = randomHex();
+    this.moves.push({ at: this.now(), amount: -moved });
+    this.note(`${short(this.you)} unsealed ${whole(moved)} GHOST`);
     this.changed = true;
     this.sync();
   }
@@ -307,7 +328,7 @@ export class RehearsalBackend implements Backend {
     if (weight < 0n) throw new Error("Weight cannot be negative.");
     await this.steps(
       step,
-      "Encrypting your weight and seat in this browser",
+      "Pretending to encrypt your weight and seat",
       ...(this.approved ? [] : ["Letting Mutiny move your sealed tokens"]),
       "Casting the ballot",
     );
@@ -356,7 +377,7 @@ export class RehearsalBackend implements Backend {
   }
 
   async openMuster(seals: readonly [Hex, Hex, Hex, Hex], step?: Step): Promise<number> {
-    await this.steps(step, "Posting four seals");
+    await this.steps(step, "Posting four sealed names");
     this.advance();
     const id = this.createMuster([...seals] as Four<Hex>, this.now(), this.you);
     this.changed = true;
@@ -366,12 +387,15 @@ export class RehearsalBackend implements Backend {
 
   async closeMuster(id: number, step?: Step): Promise<void> {
     this.checkClosable(id);
-    await this.steps(step, "Comparing the four sealed tallies under encryption");
+    await this.steps(step, "Comparing the four totals. A real chain does this under encryption");
     this.advance();
     const e = this.checkClosable(id);
-    if (!e.reachable) {
+    const watch = e.data.closesAt;
+    if (e.reachable) this.uncounted.set(watch, this.uncounted.get(watch)! - 1);
+    const late = this.now() > watch + COUNT_WINDOW;
+    if (!e.reachable || late) {
       e.data.phase = "quiet";
-      this.note(`Muster ${id + 1}: all quiet, a quorum was never possible`);
+      this.note(`Muster ${id + 1}: all quiet, ${late ? "closed more than 7 days late" : "a quorum was never possible"}`);
     } else {
       e.data.phase = "counting";
       e.data.helmDeadline = this.now() + COUNT_WINDOW;
@@ -383,11 +407,11 @@ export class RehearsalBackend implements Backend {
           leader = i + 1;
         }
       }
-      // Musters that close together compete by weight.
-      const rival = this.heaviest.get(e.data.closesAt);
+      // Musters that close together compete by weight. Of two equals, the one closed first wins.
+      const rival = this.heaviest.get(watch);
       const wins = best >= e.data.quorum && (rival === undefined || best > rival);
-      this.heaviest.set(e.data.closesAt, rival !== undefined && rival > best ? rival : best);
-      this.ranks.set(id, e.data.closesAt * 1000 + ++this.closings);
+      this.heaviest.set(watch, rival !== undefined && rival > best ? rival : best);
+      this.ranks.set(id, watch * 1000 + ++this.closings);
       e.outcome = (wins ? leader : 0) as Seat;
       e.data.outcomeHandle = randomHex();
       this.holds++;
@@ -399,7 +423,7 @@ export class RehearsalBackend implements Backend {
 
   async settle(id: number, step?: Step): Promise<Seat> {
     this.checkPhase(id, "counting");
-    await this.steps(step, "Fetching the decrypted number and its proof", "Posting both");
+    await this.steps(step, "Pretending to fetch the decrypted number and its proof", "Posting both");
     this.advance();
     const e = this.checkPhase(id, "counting");
     const result = e.outcome;
@@ -423,6 +447,7 @@ export class RehearsalBackend implements Backend {
       const e = this.checkPhase(id, "carried");
       if (this.now() > e.data.helmDeadline) throw new Error("The three days to take the helm have passed. Release the hold instead.");
       if (this.ranks.get(id)! < this.helmRank) throw new Error("A heavier or later muster already took the helm, so this one no longer counts.");
+      if (this.uncounted.get(e.data.closesAt)) throw new Error("Another muster closed at the same moment and has not been counted. Close it first.");
       if (this.sealFor(this.you, salt) !== e.data.seals[e.data.result - 1]) {
         throw new Error("That salt and this account do not open the winning seal. Use the nominee's wallet and saved salt.");
       }
@@ -515,7 +540,7 @@ export class RehearsalBackend implements Backend {
       releasable: false,
     };
     this.entries.push({ data, tally: [0n, 0n, 0n, 0n], locked: new Map(), voters: [], outcome: 0, reachable: false });
-    this.note(`${short(by)} opened muster ${id + 1} with four seals`, openedAt);
+    this.note(`${short(by)} opened muster ${id + 1} with four sealed names`, openedAt);
     if (this.withCrew) this.muster(id, seals, openedAt);
     return id;
   }
@@ -545,7 +570,10 @@ export class RehearsalBackend implements Backend {
     e.data.tallyHandles = [randomHex(), randomHex(), randomHex(), randomHex()];
     const before = e.locked.get(voter)?.amount ?? 0n;
     e.locked.set(voter, { amount: before + moved, handle: randomHex() });
-    e.reachable ||= this.ceiling() >= e.data.quorum;
+    if (!e.reachable && this.ceiling() >= e.data.quorum) {
+      e.reachable = true;
+      this.uncounted.set(e.data.closesAt, (this.uncounted.get(e.data.closesAt) ?? 0) + 1);
+    }
     e.data.ballots++;
     e.voters.push(voter);
     this.note(`${short(voter)} cast a ballot in muster ${id + 1}`, at);

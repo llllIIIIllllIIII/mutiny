@@ -56,6 +56,26 @@ const SEALED_DECIMALS = 6;
 const MUSTERS_SHOWN = 30;
 const UINT64_MAX = 2n ** 64n - 1n;
 
+// Unsealings that are paid for but not paid out yet. Storage can be full or blocked: the public log is the backup.
+const unfinished = new Map<string, Hex[]>();
+function recall(key: string): Hex[] {
+  try {
+    return (JSON.parse(localStorage.getItem(key) ?? "null") as Hex[] | null) ?? unfinished.get(key) ?? [];
+  } catch {
+    return unfinished.get(key) ?? [];
+  }
+}
+function store(key: string, requests: Hex[]) {
+  unfinished.set(key, requests);
+  try {
+    localStorage.setItem(key, JSON.stringify(requests));
+  } catch {
+    // Kept in memory above.
+  }
+}
+const remember = (key: string, request: Hex) => store(key, [...recall(key), request]);
+const forget = (key: string, request: Hex) => store(key, recall(key).filter((r) => r !== request));
+
 interface Deployed {
   sailmaker: Address;
   mutiny: Address;
@@ -70,17 +90,25 @@ interface Meta {
   decimals: number;
 }
 
-export function createLiveBackend(deployment: Deployment, options: LiveOptions = {}): Backend {
+export interface LiveBackend extends Backend {
+  /** What is known while `log()` is still reading history: shipped or cached lines plus progress. */
+  logSoFar(): LogLine[];
+}
+
+export function createLiveBackend(deployment: Deployment, options: LiveOptions = {}): LiveBackend {
   const rpcUrl = options.rpcUrl ?? RPC;
   const client: PublicClient = createPublicClient({
     chain: bscTestnet as Chain,
     transport: http(rpcUrl, { retryCount: 4, retryDelay: 400 }),
-    batch: { multicall: true },
+    // Reads made in the same tick go out as one eth_call. The default size splits thirty musters into many.
+    batch: { multicall: { batchSize: 8_192 } },
   });
   const listeners = new Set<() => void>();
-  const { readLog, known: facts } = createLog();
+  const { readLog, soFar, known: facts } = createLog();
   // Cleartext the holder has revealed, by handle. A handle changes whenever the balance does.
   const revealed = new Map<Hex, bigint>();
+  // Which vault a muster belongs to never changes, and one Mutiny serves many.
+  const foreign = new Set<number>();
   let account: Address | null = null;
   let sdk: Promise<ZamaSDK> | null = null;
   let meta: Meta | null = null;
@@ -295,43 +323,52 @@ export function createLiveBackend(deployment: Deployment, options: LiveOptions =
 
   async function musters(): Promise<Muster[]> {
     const d = deployed();
-    const count = await musterCount();
-    const found: Muster[] = [];
-    let ceiling: bigint | null = null;
-    for (let id = count - 1; id >= 0 && found.length < MUSTERS_SHOWN; id--) {
-      const m = await musterAt(id);
-      if (getAddress(m.vault) !== d.vault) continue;
-      const mutiny = { address: d.mutiny, abi: mutinyAbi, args: [BigInt(id)] } as const;
-      const phase = PHASES[m.phase]!;
-      const [seals, tallies, supply, releasable]: [unknown, unknown, bigint, boolean] = await Promise.all([
-        client.readContract({ ...mutiny, functionName: "sealsOf" }),
-        client.readContract({ ...mutiny, functionName: "tallyOf" }),
-        ceiling ?? client.readContract({ address: m.sealedToken, abi: sealedMemeAbi, functionName: "inferredTotalSupply" }),
-        // Which rival ranks higher is private to the contract, so ask it instead of guessing.
-        phase === "carried" || phase === "counting"
-          ? client.simulateContract({ ...mutiny, functionName: "forfeitHelm" }).then(() => true, () => false)
-          : false,
-      ]);
-      ceiling = supply;
-      found.push({
-        id,
-        vault: d.vault,
-        phase,
-        openedAt: Number(m.openedAt),
-        closesAt: Number(m.closesAt),
-        helmDeadline: Number(m.helmDeadline),
-        ballots: Number(m.ballots),
-        quorum: m.quorum,
-        ceiling: supply,
-        ...reachOf(id, Number(m.ballots), supply),
-        result: m.result as Seat,
-        seals: seals as unknown as Muster["seals"],
-        tallyHandles: tallies as unknown as Muster["tallyHandles"],
-        outcomeHandle: m.outcome === zeroHash ? null : m.outcome,
-        releasable,
-      });
+    const found: { id: number; m: Awaited<ReturnType<typeof musterAt>> }[] = [];
+    const ids = Array.from({ length: await musterCount() }, (_, id) => id).filter((id) => !foreign.has(id)).reverse();
+    // Side by side, so that a page of musters costs one round trip however many there are.
+    for (let i = 0; i < ids.length && found.length < MUSTERS_SHOWN; i += MUSTERS_SHOWN) {
+      const page = await Promise.all(ids.slice(i, i + MUSTERS_SHOWN).map(async (id) => ({ id, m: await musterAt(id) })));
+      for (const entry of page) {
+        if (getAddress(entry.m.vault) === d.vault) found.push(entry);
+        else foreign.add(entry.id);
+      }
     }
-    return found;
+    if (!found.length) return [];
+    // One vault has one token, and one token has one sealed form.
+    const supply = client.readContract({ address: found[0]!.m.sealedToken, abi: sealedMemeAbi, functionName: "inferredTotalSupply" });
+    return Promise.all(found.slice(0, MUSTERS_SHOWN).map(({ id, m }) => details(id, m, supply)));
+  }
+
+  async function details(id: number, m: Awaited<ReturnType<typeof musterAt>>, supply: Promise<bigint>): Promise<Muster> {
+    const d = deployed();
+    const mutiny = { address: d.mutiny, abi: mutinyAbi, args: [BigInt(id)] } as const;
+    const phase = PHASES[m.phase]!;
+    const [seals, tallies, ceiling, releasable] = await Promise.all([
+      client.readContract({ ...mutiny, functionName: "sealsOf" }),
+      client.readContract({ ...mutiny, functionName: "tallyOf" }),
+      supply,
+      // Which rival ranks higher is private to the contract, so ask it instead of guessing.
+      phase === "carried" || phase === "counting"
+        ? client.simulateContract({ ...mutiny, functionName: "forfeitHelm" }).then(() => true, () => false)
+        : false,
+    ]);
+    return {
+      id,
+      vault: d.vault,
+      phase,
+      openedAt: Number(m.openedAt),
+      closesAt: Number(m.closesAt),
+      helmDeadline: Number(m.helmDeadline),
+      ballots: Number(m.ballots),
+      quorum: m.quorum,
+      ceiling,
+      ...reachOf(id, Number(m.ballots), ceiling),
+      result: m.result as Seat,
+      seals: seals as unknown as Muster["seals"],
+      tallyHandles: tallies as unknown as Muster["tallyHandles"],
+      outcomeHandle: m.outcome === zeroHash ? null : m.outcome,
+      releasable,
+    };
   }
 
   async function handles(holder: Address, musterId: number | null) {
@@ -383,15 +420,10 @@ export function createLiveBackend(deployment: Deployment, options: LiveOptions =
 
   async function log(): Promise<LogLine[]> {
     const d = deployed();
-    const [info, sealed, count] = await Promise.all([tokenMeta(), sealedToken(), musterCount()]);
-    const mine = new Set<number>();
-    const all = await Promise.all(Array.from({ length: count }, (_, id) => musterAt(id)));
-    all.forEach((m, id) => {
-      if (getAddress(m.vault) === d.vault) mine.add(id);
-    });
+    const [info, sealed] = await Promise.all([tokenMeta(), sealedToken()]);
     return readLog({
       client, mutiny: d.mutiny, vault: d.vault, token: d.token, symbol: info.symbol,
-      decimals: info.decimals, wrapper: sealed?.address ?? null, fromBlock: d.block, musters: mine,
+      decimals: info.decimals, wrapper: sealed?.address ?? null, fromBlock: d.block,
     });
   }
 
@@ -450,6 +482,81 @@ export function createLiveBackend(deployment: Deployment, options: LiveOptions =
     await send(step, "Sealing (the amount is public)", {
       address: sealed.address, abi: sealedMemeAbi, functionName: "wrap", args: [holder, units],
     });
+  }
+
+  /**
+   * Two transactions: burn the sealed tokens, then prove the decrypted amount to get plain ones back.
+   * Between them the tokens exist only as a request on chain, so an unfinished one is always finished first.
+   */
+  async function unseal(amount: bigint, step?: Step): Promise<void> {
+    if (amount <= 0n) throw new Error("Enter an amount above zero.");
+    if (amount > UINT64_MAX) throw new Error("You do not hold that many sealed tokens. Enter less.");
+    const holder = await signer();
+    const sealed = await sealedToken();
+    if (!sealed) throw new Error("Nobody has sealed this token yet.");
+    const contract = { address: sealed.address, abi: sealedMemeAbi } as const;
+    const memory = `mutiny:unseal:${sealed.address}:${holder}`.toLowerCase();
+
+    const finish = async (request: Hex): Promise<bigint> => {
+      const { value, proof } = await publicNumber(request, step, "amount");
+      // Zero means the first half burned nothing: there is nothing to pay out.
+      if (value > 0n) {
+        await send(step, "Taking the plain tokens (2 of 2, the amount is public)", {
+          ...contract, functionName: "finalizeUnwrap", args: [request, value, proof],
+        });
+      }
+      forget(memory, request);
+      return value;
+    };
+
+    // Remembered by this browser, or found in the public log if the page closed before it could be remembered.
+    const requests = [...new Set([...recall(memory), ...facts.unwrapsBy(holder)])];
+    const owed = await Promise.all(requests.map((id) => client.readContract({ ...contract, functionName: "unwrapRequester", args: [id] })));
+    const finished: bigint[] = [];
+    for (const [i, request] of requests.entries()) {
+      if (owed[i] === zeroAddress) forget(memory, request);
+      else {
+        step?.("Finishing an earlier unsealing first");
+        finished.push(await finish(request));
+      }
+    }
+    // The same amount again is the same wish, repeated after a reload. Do not take it twice.
+    if (finished.includes(amount)) {
+      step?.("The earlier unsealing of this amount is finished");
+      return;
+    }
+
+    const { balance } = await handles(holder, null);
+    const held = known(balance);
+    if (held !== null && held < amount) throw new Error("You do not hold that many sealed tokens. Enter less.");
+
+    let encrypted;
+    try {
+      step?.("Encrypting the amount in this browser");
+      encrypted = await (await fhe()).encrypt({
+        values: [{ value: amount, type: "euint64" }],
+        contractAddress: sealed.address,
+        userAddress: holder,
+      });
+    } catch (error) {
+      throw readable(error);
+    }
+    const receipt = await send(step, "Giving up the sealed tokens (1 of 2)", {
+      ...contract, functionName: "unwrap", args: [holder, holder, encrypted.encryptedValues[0]!, encrypted.inputProof],
+    });
+    const [asked] = parseEventLogs({ abi: sealedMemeAbi, eventName: "UnwrapRequested", logs: receipt.logs });
+    if (!asked) throw new Error("The request went through but its number could not be read. Unseal the same amount again to finish it.");
+    const request = asked.args.unwrapRequestId;
+    remember(memory, request);
+
+    let paid;
+    try {
+      paid = await finish(request);
+    } catch (error) {
+      const reason = (error as Error).message;
+      throw new Error(`${reason} Half done, nothing is lost: unseal the same amount again to finish.`, { cause: error });
+    }
+    if (paid === 0n) throw new Error("You do not hold that many sealed tokens, so nothing was unsealed. Enter less.");
   }
 
   async function castBallot(id: number, weight: bigint, seat: Seat, step?: Step): Promise<void> {
@@ -522,28 +629,34 @@ export function createLiveBackend(deployment: Deployment, options: LiveOptions =
     return Number(opened.args.id);
   }
 
+  /** Read a value the contract released to everyone, with the proof the contract wants back. */
+  async function publicNumber(handle: Hex, step: Step | undefined, what: string): Promise<{ value: bigint; proof: Hex }> {
+    step?.(`Fetching the decrypted ${what} and its proof`);
+    const zama = await fhe();
+    // The coprocessor needs a little while after the transaction before the number can be read.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const decrypted = await zama.decryption.decryptPublicValues([handle]);
+        return { value: BigInt(decrypted.clearValues[handle]!), proof: decrypted.decryptionProof };
+      } catch (error) {
+        if (attempt === 6) {
+          throw new Error(`The decryption network has not handed over the ${what} yet. Try again in a minute.`, { cause: error });
+        }
+        step?.(`The ${what} is not readable yet, trying again`);
+        await new Promise((r) => setTimeout(r, attempt * 5_000));
+      }
+    }
+  }
+
   async function settle(id: number, step?: Step): Promise<Seat> {
     await signer();
     const m = await musterAt(id).catch((e) => {
       throw readable(e);
     });
     if (PHASES[m.phase] !== "counting") throw new Error("This muster is not waiting for its count.");
-    step?.("Fetching the decrypted number and its proof");
-    const zama = await fhe();
-    let decrypted;
-    // The coprocessor needs a little while after the close before the number can be read.
-    for (let attempt = 1; ; attempt++) {
-      try {
-        decrypted = await zama.decryption.decryptPublicValues([m.outcome]);
-        break;
-      } catch (error) {
-        if (attempt === 6) throw readable(error);
-        step?.("The count is not readable yet, trying again");
-        await new Promise((r) => setTimeout(r, attempt * 5_000));
-      }
-    }
-    const result = Number(decrypted.clearValues[m.outcome]) as Seat;
-    await onMutiny(step, "Posting the number and its proof", "settle", [BigInt(id), result, decrypted.decryptionProof]);
+    const { value, proof } = await publicNumber(m.outcome, step, "number");
+    const result = Number(value) as Seat;
+    await onMutiny(step, "Posting the number and its proof", "settle", [BigInt(id), result, proof]);
     return result;
   }
 
@@ -567,6 +680,7 @@ export function createLiveBackend(deployment: Deployment, options: LiveOptions =
     musters,
     position,
     log,
+    logSoFar: soFar,
     now: () => Math.floor(Date.now() / 1000) + skew,
     reveal,
     pour: deployment.tap
@@ -576,6 +690,7 @@ export function createLiveBackend(deployment: Deployment, options: LiveOptions =
           }))
       : null,
     seal,
+    unseal,
     castBallot,
     reclaim: async (id, step) => void (await onMutiny(step, "Returning your sealed tokens", "reclaim", [BigInt(id)])),
     makeSeal,

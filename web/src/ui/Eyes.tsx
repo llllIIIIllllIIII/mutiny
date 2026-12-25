@@ -37,8 +37,9 @@ function Plain({ children, note }: { children: ReactNode; note?: ReactNode }) {
 
 /** What the captain can honestly work out from public facts. */
 export function captainConclusion(m: Muster): { tone: "safe" | "unsure" | "lost"; text: string } {
-  if (m.phase === "quiet") return { tone: "safe", text: "No seat won. I never learn how close it came." };
-  if (m.result !== 0) return { tone: "lost", text: `Seat ${m.result} won with at least ${millions(m.quorum)}. I do not learn how much more, and only public seal amounts hint at who did it.` };
+  if (m.phase === "quiet") return { tone: "safe", text: "No seat won. How close it came is never decrypted." };
+  if (m.phase === "done" && m.result === 0) return { tone: "safe", text: "Nobody posted the result in time, so nothing changed." };
+  if (m.result !== 0) return { tone: "lost", text: `Seat ${m.result} won with at least ${millions(m.quorum)}. How much more is never decrypted, but public seal amounts can prove who backed it.` };
   if (m.ballots === 0) return { tone: "safe", text: "Nobody has voted yet." };
   const casts = m.ballots === 1 ? "1 ballot is in" : `${m.ballots} ballots are in`;
   if (m.reach < m.quorum) {
@@ -68,7 +69,7 @@ export interface EyesProps {
 export function Eyes({ muster: m, helmsman, vault, position: p, known, choices, onReveal, revealing }: EyesProps) {
   const [viewer, setViewer] = useState<Viewer>("you");
   const conclusion = captainConclusion(m);
-  const settled = m.phase !== "open" && m.phase !== "counting";
+  const settled = m.phase === "quiet" || m.result !== 0;
 
   const rows: { key: string; label: ReactNode; cells: Record<Viewer, ReactNode> }[] = [];
   const same = (node: ReactNode) => ({ you: node, captain: node, chain: node });
@@ -191,7 +192,7 @@ export function Eyes({ muster: m, helmsman, vault, position: p, known, choices, 
       <strong>{m.result === 0 ? "All quiet" : `Seat ${m.result}`}</strong>
     </Plain>
   ) : (
-    <Cipher handle={m.outcomeHandle} note={m.phase === "open" ? "not counted yet" : "waiting for its proof"} />
+    <Cipher handle={m.outcomeHandle} note={m.phase === "open" ? "not counted yet" : m.phase === "counting" ? "waiting for its proof" : "never posted"} />
   );
   rows.push({ key: "result", label: "Result", cells: same(result) });
 

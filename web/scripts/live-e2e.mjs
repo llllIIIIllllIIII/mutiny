@@ -2,9 +2,9 @@
 //
 //   KEY_FILE=/path/to/key node scripts/live-e2e.mjs
 //
-// Optional: DEPLOYMENT (default ../contracts/deployments/97.json), RPC_URL.
+// Optional: DEPLOYMENT (default ../contracts/deployments/97.json), RPC_URL, UNSEAL=0 to skip the last part.
 // Only chain 97 is accepted. Against an anvil fork of chain 97 the steps that need Zama's off-chain
-// services to see the chain (user decryption, settle, take helm) are skipped and said so.
+// services to see the chain (user decryption, settle, take helm, unseal) are skipped and said so.
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { createPublicClient, createWalletClient, formatEther, http, numberToHex, parseEther } from "viem";
@@ -169,6 +169,23 @@ try {
   await app.reclaim(id, step);
   if (!fork) log(`sealed balance after reclaim: ${(await app.reveal(id, step)).sealed}`);
   await expectRefusal("reclaim twice", app.reclaim(id));
+
+  if (fork) log("skipped on a fork: unseal");
+  else if (process.env.UNSEAL !== "0") {
+    // An odd amount, so that it cannot be mistaken for an unfinished unsealing of an earlier run.
+    const before = { open: (await app.position(null)).open, sealed: (await app.reveal(null, step)).sealed };
+    const out = before.sealed / 10n + BigInt(Date.now() % 1000) + 1n;
+    if (out > before.sealed) log("note: not enough sealed tokens to try unsealing");
+    else {
+      log(`unseal ${out} units`);
+      await expectRefusal("unseal more than held", app.unseal(before.sealed + 1n));
+      await app.unseal(out, step);
+      const after = { open: (await app.position(null)).open, sealed: (await app.reveal(null, step)).sealed };
+      log(`plain ${before.open} -> ${after.open}, sealed ${before.sealed} -> ${after.sealed}`);
+      // An unfinished unsealing from an earlier run is paid out too, so the plain side may gain more.
+      if (after.sealed !== before.sealed - out || after.open < before.open + out) throw new Error("Unsealing moved the wrong amount.");
+    }
+  }
 
   log("public log, newest first:");
   for (const l of (await app.log()).slice(0, 12)) log("      ", new Date(l.at * 1000).toISOString().slice(11, 19), l.text);

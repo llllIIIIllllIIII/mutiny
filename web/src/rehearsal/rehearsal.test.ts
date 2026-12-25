@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Hex } from "viem";
-import { createRehearsalBackend, HELM_WINDOW, MUSTER_SECONDS, randomHex, UNIT, YOUR_TOKENS, type RehearsalBackend } from ".";
+import { COUNT_WINDOW, createRehearsalBackend, HELM_WINDOW, MUSTER_SECONDS, randomHex, UNIT, YOUR_TOKENS, type RehearsalBackend } from ".";
 import type { Seat } from "../backend";
 
 const M = 1_000_000n * UNIT;
@@ -43,6 +43,14 @@ async function fundedWithCrew() {
   const s = setup(true);
   s.tick(1);
   await s.b.seal(YOUR_TOKENS);
+  return s;
+}
+
+/** The story gives this account less than a quorum. Some rules only show with more. */
+async function rich(amount: bigint) {
+  const s = setup();
+  (s.b as unknown as { open: bigint }).open = amount;
+  await s.b.seal(amount);
   return s;
 }
 
@@ -152,6 +160,45 @@ describe("getting weight back", () => {
   });
 });
 
+describe("unsealing", () => {
+  it("returns plain tokens and publishes the amount", async () => {
+    const { b } = await funded();
+    await b.unseal(15n * M);
+    expect((await b.position(null)).open).toBe(15n * M);
+    expect((await b.reveal(null)).sealed).toBe(25n * M);
+    expect((await b.log())[0].text).toMatch(/^0x\w{4}…\w{4} unsealed 15,000,000 GHOST$/);
+  });
+
+  it("asking for more than is free moves zero, which is public too", async () => {
+    const { b } = await funded();
+    const { id } = await open(b);
+    await vote(b, id, YOUR_TOKENS, 2);
+    await b.unseal(YOUR_TOKENS);
+    expect((await b.position(id)).open).toBe(0n);
+    expect((await b.log()).some((l) => l.text.endsWith(" unsealed 0 GHOST"))).toBe(true);
+  });
+
+  it("lowers the public bounds during a vote, but not after it", async () => {
+    const { b, tick } = await funded();
+    const { id } = await open(b);
+    await vote(b, id, 10n * M, 2);
+    await b.unseal(5n * M);
+    tick(1);
+    expect((await b.musters())[0]).toMatchObject({ reach: 35n * M, ceiling: 35n * M });
+    b.fastForward(2 * MUSTER_SECONDS);
+    await b.reclaim(id);
+    await b.unseal(35n * M);
+    expect((await b.musters())[0]).toMatchObject({ reach: 35n * M, ceiling: 35n * M });
+  });
+
+  it("needs something sealed and an amount", async () => {
+    const { b } = setup();
+    await expect(b.unseal(1n)).rejects.toThrow();
+    await b.seal(M);
+    await expect(b.unseal(0n)).rejects.toThrow();
+  });
+});
+
 describe("abuse and edges", () => {
   it("rejects the wrong salt", async () => {
     const { b } = await fundedWithCrew();
@@ -194,16 +241,63 @@ describe("abuse and edges", () => {
     expect((await b.vault()).holds).toBe(0);
   });
 
-  it("a second muster can still be counted after the handover", async () => {
+  it("a winner waits until every rival of the same moment that could have won is closed", async () => {
     const { b } = await fundedWithCrew();
     const salt = b.knownSeals()[0].salt;
     const second = await open(b); // crew back both, but their tokens are locked in the first
     await vote(b, 0, YOUR_TOKENS, 2);
     expect(await count(b, 0)).toBe(2);
+    await expect(b.takeHelm(0, salt)).rejects.toThrow("Another muster closed at the same moment and has not been counted. Close it first.");
+    expect((await b.vault()).captain).toBe(b.captainAddress);
+    await b.closeMuster(second.id); // closing is enough, its result can still be on the way
     await b.takeHelm(0, salt);
-    await b.closeMuster(second.id);
+    expect((await b.vault()).captain).toBe(b.account());
     expect(await b.settle(second.id)).toBe(0);
     expect((await b.vault()).holds).toBe(0);
+  });
+
+  it("a rival nobody voted in could not have won, so the winner does not wait for it", async () => {
+    const { b } = await rich(100n * M);
+    const winner = await open(b);
+    const idle = await open(b);
+    await vote(b, winner.id, 100n * M, 2);
+    expect(await count(b, winner.id)).toBe(2);
+    await b.takeHelm(winner.id, winner.salt);
+    expect((await b.vault()).captain).toBe(b.account());
+    expect((await b.musters()).find((m) => m.id === idle.id)!.phase).toBe("open");
+  });
+
+  it("a muster closed more than 7 days late is quiet, even with a quorum behind it", async () => {
+    const { b } = await fundedWithCrew();
+    await vote(b, 0, YOUR_TOKENS, 2);
+    const [m] = await b.musters();
+    b.fastForward(m.closesAt + COUNT_WINDOW + 1 - b.now());
+    await b.closeMuster(0);
+    expect((await b.musters())[0]).toMatchObject({ phase: "quiet", result: 0, outcomeHandle: null });
+    expect((await b.vault()).holds).toBe(0);
+  });
+
+  it("exactly 7 days late still counts", async () => {
+    const { b } = await fundedWithCrew();
+    await vote(b, 0, YOUR_TOKENS, 2);
+    const [m] = await b.musters();
+    b.fastForward(m.closesAt + COUNT_WINDOW - b.now());
+    await b.closeMuster(0);
+    expect(await b.settle(0)).toBe(2);
+  });
+
+  it.each([0, 1])("of two equal musters the one closed first wins (first: %i)", async (first) => {
+    const { b } = await rich(200n * M);
+    const musters = [await open(b), await open(b)];
+    for (const m of musters) await vote(b, m.id, 100n * M, 2);
+    b.fastForward(2 * MUSTER_SECONDS);
+    const [winner, loser] = [musters[first], musters[1 - first]];
+    await b.closeMuster(winner.id);
+    await b.closeMuster(loser.id);
+    expect(await b.settle(loser.id)).toBe(0); // quiet, although it reached the quorum
+    expect(await b.settle(winner.id)).toBe(2);
+    await b.takeHelm(winner.id, winner.salt);
+    expect((await b.vault()).captain).toBe(b.account());
   });
 
   it("refuses a late ballot and a draw by a stranger", async () => {

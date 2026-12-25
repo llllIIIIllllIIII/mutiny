@@ -3,22 +3,18 @@
   "sailmaker": "0x94feE34b08E45EeC31f6628dC4880c16BB377C9a",
   "txs": {
     "sailmaker": "0xef4e5e374536754dc288fc637de7f733a501aaec02a6e933badaa4390181e0ec",
-    "mutiny": "0xf960e8a87a5eabfceecaf5120833798f1541fe095fbe3cd60ac1e1599c754b0d",
-    "template": "0x2ffcaf2630f812ad7b7b8e843d5b0aeaf029f77f2e56b2e60c4139174b66619b",
-    "createToken": "0x5a9bddf88c905405789280bdc1a9f5a4baf0f0d0dcc0f3662fb55a673ea01640",
-    "buy": "0x5f142afa6850b4b79f23ce15e2950d25cc53f1cfa6f325e3ff8618234af4f09f",
-    "dispatchTax": "0x2db3ec08d91aeeef9d19040a0a3b2fd645b4782a916373f1fe1de07a30cf6e2d",
-    "tap": "0xfb4f61dabc8f9dbaa67648143e29e3ed4dcfb3b89035466e3921a138e577d40b"
+    "mutiny": "0x504ebadae03cba846866a95d935777119717cc8a9d4ac04989e8bb2393cfad06",
+    "template": "0xc5ed6f298cd9a2327a5b0b89dc3ccc77606cfeebf8a7865e1200b039e4c2461e",
+    "createToken": "0xf4cc690abdad2da9563e4510114d3441654d091c6192f935752759b4fab57a6c",
+    "tap": "0x5b8d2bb86a777427f40f03f37db3baae6f89df4f3daa8ea19deae65f563a8894",
+    "buy": "0xd9cc85f27176d47b74fe828321301658d08ff3b2827f54a60ef4710b30bcf072",
+    "dispatchTax": "0x8be58359ac928822ce6f589c2ed07a12e0d24f241ae106830fb5b711cfc9f62c"
   },
-  "block": 150470944,
-  "mutiny": "0x0D0Fac146B46Cc179c2395C9156dC22D4cc84532",
-  "template": "0xdC74aa5aD0B89cAC5777A20feaaBEB7F12CB2eE6",
+  "block": 150475973,
   "templateArgs": {
     "minMuster": 300,
     "author": "0xf0BbA5dcC0cF48644814859de438994936fF356F"
   },
-  "vault": "0x223d4FC51d13706b8E1E777963df95EeEB37f26a",
-  "token": "0x60076F5de2E615Fe7DA6b10Be8344b4CF6685E6a",
   "openfour": {
     "core": "0x251fD243d47C1544CD3287b7337b4317E7e93429",
     "tools": "0x0952fdF497100D3757e01dD1d89ACbAe046bB325",
@@ -27,6 +23,10 @@
     "createDeployer": "0xdc5788B51a46f9EDbDd5C2beeBF15997817848dF",
     "presetId": "1778027615723"
   },
-  "forwardVault": "0x86dCE6cE2CD212D7C1978Bb52B21df6f68a30B46",
-  "tap": "0x26e829DD76B21923390D3a6a8eAc362B8Ac33f0f"
+  "mutiny": "0x4FCdD653a1045C77186F2252db7f7f977c13dcdE",
+  "template": "0x6389bD560445f21Dd697c3E4A033448DA7681Eb7",
+  "vault": "0x498c4DFEc9EE0214294F526cC5f2431275Ad7041",
+  "token": "0x6cA6108dDcA3fC6E0535aE3Eee329d01c145ee92",
+  "forwardVault": "0xD94949964748cE85baD694e797cD7eD4bEc7763D",
+  "tap": "0xF950F2a944e25e057f14B1853eC0d02E96E7Db14"
 }

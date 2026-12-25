@@ -1,4 +1,5 @@
-import type { Hex } from "viem";
+import { isAddress, isHex, type Address, type Hex } from "viem";
+import type { Muster, SealedNominee, Seat } from "../backend";
 
 export const UNIT = 1_000_000n;
 
@@ -40,6 +41,31 @@ export function duration(seconds: number): string {
 }
 
 export const isHandle = (h: Hex | null | undefined): h is Hex => !!h && !/^0x0*$/.test(h);
+
+export type Known = SealedNominee & { seat: Seat };
+
+/**
+ * Read what the Download button wrote and keep the names that belong to this muster. The seat comes
+ * from the muster, and every salt is tried: a file can list a real seal next to a salt that does not open it.
+ */
+export function readSalts(text: string, m: Muster, sealFor: (nominee: Address, salt: Hex) => Hex): Known[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error("This is not a salt file. Use the file or the text that the opener of the muster saved.");
+  }
+  const list = (parsed as { nominees?: unknown } | null)?.nominees ?? parsed;
+  const names = (Array.isArray(list) ? list : [list]).filter(
+    (n): n is SealedNominee => !!n && isAddress(n.nominee, { strict: false }) && isHex(n.salt) && n.salt.length === 66 && isHex(n.seal),
+  );
+  if (!names.length) throw new Error("There is no nominee with a salt in this file.");
+  const here = names.filter((n) => m.seals.includes(n.seal.toLowerCase() as Hex));
+  if (!here.length) throw new Error(`This file does not match muster ${m.id + 1}. None of its seals is in this muster. Ask for the right file, or pick another muster.`);
+  const good = here.filter((n) => sealFor(n.nominee, n.salt) === n.seal.toLowerCase());
+  if (!good.length) throw new Error("The seal in this file is in the muster, but the salt and the address do not open it. Do not rely on this file.");
+  return good.map(({ nominee, salt, seal }) => ({ nominee, salt, seal: seal.toLowerCase() as Hex, seat: (m.seals.indexOf(seal.toLowerCase() as Hex) + 1) as Seat }));
+}
 
 /** Wallet and contract errors are written for developers. Say what happened and what to do. */
 export function explain(error: unknown): string {

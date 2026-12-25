@@ -1,8 +1,8 @@
 import { useState, type FormEvent } from "react";
-import { isAddress, type Address } from "viem";
-import type { Backend, Muster, Position, SealedNominee, Seat, Vault } from "../backend";
+import { isAddress, type Address, type Hex } from "viem";
+import type { Backend, Muster, Position, Seat, Vault } from "../backend";
 import { Pennant } from "./Flags";
-import { bnb, parseTokens, short, tokens, UNIT, isHandle } from "./format";
+import { bnb, parseTokens, readSalts, short, tokens, UNIT, isHandle, type Known } from "./format";
 import { TaskNote, type Task } from "./useTask";
 
 interface Common {
@@ -13,36 +13,76 @@ interface Common {
 
 interface MoveProps extends Common {
   muster: Muster;
-  position: Position;
-  known: (SealedNominee & { seat: Seat })[];
+  /** Open musters with ballots that closed, or will close, at the same moment as this one. */
+  rivals: Muster[];
+  /** Null while the connected account's own numbers are still on their way. */
+  position: Position | null;
+  known: Known[];
   now: number;
   skip: ((seconds: number) => void) | null;
+  sealFor: (nominee: Address, salt: Hex) => Hex;
   onCast: (seat: Seat) => void;
   onSettled: (seat: Seat) => void;
+  onSalts: (salts: Known[]) => void;
+  onSelect: (id: number) => void;
 }
 
+const nobody: Position = { account: "0x0000000000000000000000000000000000000000", gas: 0n, open: 0n, sealedHandle: null, sealed: null, lockedHandle: null, locked: null, approved: false };
+
 /** The sequence of one muster. Only the steps that can happen now are open. */
-export function YourMove({ backend, task, vault, muster: m, position: p, known, now, skip, onCast, onSettled }: MoveProps) {
+export function YourMove({ backend, task, vault, muster: m, rivals, position, known, now, skip, sealFor, onCast, onSettled, onSalts, onSelect }: MoveProps) {
+  const p = position ?? nobody;
   const [amount, setAmount] = useState("");
   const [weight, setWeight] = useState("");
   const [seat, setSeat] = useState<Seat | null>(null);
+  const [back, setBack] = useState("");
+  /** Sealed here and not yet used. The chain only returns a ciphertext, but we know what went in. */
+  const [fresh, setFresh] = useState(0n);
   const busy = task.busy !== null;
   const open = m.phase === "open" && now < m.closesAt;
   const due = now >= m.closesAt;
   const sym = vault.token.symbol;
 
   const sealAmount = parseTokens(amount || (p.open / UNIT).toString());
-  const castAmount = seat === 0 ? 0n : parseTokens(weight || (p.sealed !== null ? (p.sealed / UNIT).toString() : ""));
+  const castAmount = seat === 0 ? 0n : parseTokens(weight || (p.sealed !== null ? tokens(p.sealed) : ""));
+  const backAmount = parseTokens(back || (p.sealed !== null ? tokens(p.sealed) : ""));
+  const isSealed = isHandle(p.sealedHandle);
 
-  const submitSeal = (e: FormEvent) => {
+  const prefill = (units: bigint) => {
+    setFresh(units);
+    setWeight(units ? tokens(units) : "");
+  };
+  const submitSeal = async (e: FormEvent) => {
     e.preventDefault();
-    if (sealAmount) void task.run("seal", (s) => backend.seal(sealAmount, s));
+    if (!sealAmount || !(await task.run("seal", (s) => backend.seal(sealAmount, s)))) return;
+    setAmount("");
+    prefill(fresh + sealAmount);
+  };
+  const submitUnseal = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!backAmount || !(await task.run("unseal", (s) => backend.unseal(backAmount, s)))) return;
+    setBack("");
+    prefill(0n);
   };
   const submitCast = async (e: FormEvent) => {
     e.preventDefault();
     if (seat === null || castAmount === null) return;
-    if (await task.run("cast", (s) => backend.castBallot(m.id, castAmount, seat, s))) onCast(seat);
+    if (!(await task.run("cast", (s) => backend.castBallot(m.id, castAmount, seat, s)))) return;
+    onCast(seat);
+    if (seat !== 0) prefill(0n);
   };
+  const why =
+    backend.account() === null
+      ? "Connect your wallet first."
+      : seat === null
+        ? "Pick a seat, or an empty ballot."
+        : castAmount !== null
+          ? null
+          : weight
+            ? "Type the weight as a plain number, such as 1000."
+            : isSealed
+              ? `${isHandle(p.lockedHandle) ? "Your ballot is in. To add another, type" : "Type"} a weight, or press Decrypt my balance to use it all.`
+              : `Seal some ${sym} first, or choose an empty ballot.`;
 
   const winning = m.result ? known.find((k) => k.seal === m.seals[m.result - 1]) : undefined;
   const isMe = winning && winning.nominee.toLowerCase() === p.account.toLowerCase();
@@ -56,6 +96,8 @@ export function YourMove({ backend, task, vault, muster: m, position: p, known, 
           <h3>Seal your {sym}</h3>
           {backend.account() === null ? (
             <p>Connect your wallet to see your balance.</p>
+          ) : !position ? (
+            <p>Reading your balance.</p>
           ) : (
           <p>
             Unsealed: <strong>{tokens(p.open)}</strong>.{" "}
@@ -63,17 +105,17 @@ export function YourMove({ backend, task, vault, muster: m, position: p, known, 
               <>
                 Sealed: <strong>{tokens(p.sealed)}</strong>.
               </>
-            ) : isHandle(p.sealedHandle) ? (
+            ) : isSealed ? (
               <>Sealed balance is encrypted.</>
             ) : (
               <>Nothing sealed yet.</>
             )}
           </p>
           )}
-          {backend.kind === "live" && backend.account() !== null && p.open === 0n && !isHandle(p.sealedHandle) && (
+          {backend.kind === "live" && position && backend.account() !== null && p.open === 0n && !isSealed && (
             <p className="hint">This wallet holds no {sym}. Get some of the token, then seal it here.</p>
           )}
-          {backend.pour && p.open === 0n && !isHandle(p.sealedHandle) && (
+          {backend.pour && position && p.open === 0n && !isSealed && (
             <>
               <button className="primary" disabled={busy} onClick={() => void task.run("pour", (s) => backend.pour!(s))}>
                 Get test {sym}
@@ -82,13 +124,13 @@ export function YourMove({ backend, task, vault, muster: m, position: p, known, 
             </>
           )}
           <TaskNote task={task} id="pour" />
-          {isHandle(p.sealedHandle) && p.sealed === null && (
+          {isSealed && p.sealed === null && (
             <button onClick={() => void task.run("reveal", (s) => backend.reveal(m.id, s))} disabled={busy}>
               Decrypt my balance
             </button>
           )}
           {p.open > 0n && (
-            <form onSubmit={submitSeal}>
+            <form onSubmit={(e) => void submitSeal(e)}>
               <label>
                 Amount to seal
                 <input inputMode="decimal" value={amount} placeholder={tokens(p.open)} onChange={(e) => setAmount(e.target.value)} />
@@ -96,17 +138,38 @@ export function YourMove({ backend, task, vault, muster: m, position: p, known, 
               <button className="primary" disabled={busy || !sealAmount}>
                 Seal tokens
               </button>
-              <p className="hint">The amount you seal is public. What you do with it afterwards is not.</p>
+              <p className="hint">The amount you seal is public. So is casting a ballot, and so is any amount you later unseal.</p>
             </form>
           )}
           <TaskNote task={task} id="seal" />
           <TaskNote task={task} id="reveal" />
+          {isSealed && (
+            <details>
+              <summary>Turn sealed {sym} back into plain {sym}</summary>
+              <form onSubmit={(e) => void submitUnseal(e)}>
+                <p className="warn">Unsealing publishes the amount. During a muster it can give away whether your ballot carried weight, so wait until after the close.</p>
+                <label>
+                  Amount to unseal
+                  <input inputMode="decimal" value={back} placeholder={p.sealed !== null ? tokens(p.sealed) : "how much"} onChange={(e) => setBack(e.target.value)} />
+                </label>
+                <button disabled={busy || !backAmount}>Unseal</button>
+                <p className="hint">
+                  {p.sealed !== null && backAmount !== null && backAmount > p.sealed
+                    ? "That is more than you hold sealed, so nothing would come back."
+                    : !backAmount
+                      ? "Type an amount above zero. Weight locked in a muster has to be taken back first."
+                      : "Weight locked in a muster has to be taken back first."}
+                </p>
+              </form>
+            </details>
+          )}
+          <TaskNote task={task} id="unseal" />
         </li>
 
         <li className={open ? "live" : ""}>
           <h3>Cast a ballot</h3>
           {open ? (
-            <form onSubmit={submitCast}>
+            <form onSubmit={(e) => void submitCast(e)}>
               <fieldset>
                 <legend>Back which seat?</legend>
                 <div className="seats">
@@ -124,7 +187,7 @@ export function YourMove({ backend, task, vault, muster: m, position: p, known, 
                 </div>
               </fieldset>
               {seat === 0 ? (
-                isHandle(p.sealedHandle) ? (
+                isSealed ? (
                   <p className="hint">Backs nobody and looks like a real ballot. It is cover for everyone who did vote.</p>
                 ) : (
                   <p className="warn">This wallet never held sealed {sym}, so everyone can tell an empty ballot from it is empty. Seal a little first.</p>
@@ -135,14 +198,16 @@ export function YourMove({ backend, task, vault, muster: m, position: p, known, 
                   <input inputMode="decimal" value={weight} placeholder={p.sealed !== null ? tokens(p.sealed) : "how much to lock"} onChange={(e) => setWeight(e.target.value)} />
                 </label>
               )}
-              {castAmount !== null && p.sealed !== null && castAmount > p.sealed && (
+              {!!castAmount && position && (p.sealed !== null ? castAmount > p.sealed : !isSealed) && (
                 <p className="warn">That is more than you hold sealed, so the ballot would carry zero.</p>
               )}
-              <button className="primary" disabled={busy || seat === null || castAmount === null}>
+              <button className="primary" disabled={busy || why !== null} aria-describedby="cast-reason">
                 {seat === 0 ? "Cast empty ballot" : "Cast sealed ballot"}
               </button>
-              {backend.kind === "rehearsal" && m.id === 0 && (
-                <p className="hint">Rehearsal tip: you were told seat 2 is you. All 40M on seat 2 gives one ending, an empty ballot shows the other.</p>
+              {(why || (backend.kind === "rehearsal" && m.id === 0 && !isHandle(p.lockedHandle))) && (
+                <p id="cast-reason" className="hint">
+                  {why ?? "All 40M on seat 2 gives one ending. An empty ballot shows the other."}
+                </p>
               )}
             </form>
           ) : (
@@ -184,32 +249,49 @@ export function YourMove({ backend, task, vault, muster: m, position: p, known, 
               </button>
             </>
           )}
-          {!["open", "counting"].includes(m.phase) && <p>Counted. {m.result === 0 ? "All quiet." : `Seat ${m.result} won.`}</p>}
+          {!["open", "counting"].includes(m.phase) && <p>{m.result !== 0 ? `Counted. Seat ${m.result} won.` : m.phase === "quiet" ? "Counted. All quiet." : "The result was never posted."}</p>}
           <TaskNote task={task} id="close" />
           <TaskNote task={task} id="settle" />
         </li>
 
         <li className={m.phase === "carried" || (due && isHandle(p.lockedHandle)) ? "live" : ""}>
           <h3>Afterwards</h3>
-          {m.phase === "carried" && (
+          {m.phase === "carried" && !m.releasable && (
             <>
-              {isMe && !m.releasable && (
+              {isMe ? (
                 <button className="primary" disabled={busy} onClick={() => void task.run("helm", (s) => backend.takeHelm(m.id, winning!.salt, s))}>
                   Take the helm
                 </button>
+              ) : winning ? (
+                <p>
+                  Seat {m.result} is <code>{short(winning.nominee)}</code>. Connect that wallet to take the helm.
+                </p>
+              ) : (
+                <p>Only the nominee in seat {m.result} can take the helm, with their wallet and salt file.</p>
               )}
-              {!isMe && !m.releasable && <p>Only the nominee in seat {m.result} can take the helm, with their wallet and saved salt.</p>}
-              {m.releasable && (
-                <>
-                  <p>{expired ? "The winner never came, so the captain stays." : "A heavier or later muster already took the helm."}</p>
-                  <button disabled={busy} onClick={() => void task.run("forfeit", (s) => backend.forfeitHelm(m.id, s))}>
-                    Release the hold
+              {rivals.length > 0 && (
+                <p className="hint">
+                  Muster {rivals[0].id + 1} closed at the same moment. If it could have won, it has to be closed first.{" "}
+                  <button className="link-button" onClick={() => onSelect(rivals[0].id)}>
+                    Show muster {rivals[0].id + 1}
                   </button>
-                </>
+                </p>
               )}
-              {!m.releasable && skip && !isMe && (
-                <button onClick={() => skip(m.helmDeadline - now + 1)}>Skip past the helm window</button>
-              )}
+              {skip && !isMe && <button onClick={() => skip(m.helmDeadline - now + 1)}>Skip past the helm window</button>}
+            </>
+          )}
+          {m.releasable && (
+            <>
+              <p>
+                {!expired
+                  ? "A heavier or later muster already took the helm."
+                  : m.phase === "counting"
+                    ? "Nobody posted the result in 7 days, so anyone can release the hold."
+                    : "The winner never came, so the captain stays."}
+              </p>
+              <button disabled={busy} onClick={() => void task.run("forfeit", (s) => backend.forfeitHelm(m.id, s))}>
+                Release the hold
+              </button>
             </>
           )}
           {m.phase === "done" && <p>{vault.captain.toLowerCase() === p.account.toLowerCase() ? "You are the captain now. Draw the hold below." : "The handover is finished."}</p>}
@@ -217,18 +299,71 @@ export function YourMove({ backend, task, vault, muster: m, position: p, known, 
             <>
               <p>{due ? "Your weight is free to take back." : "Your weight unlocks when the clock runs out, whatever else happens."}</p>
               <button disabled={busy || !due} onClick={() => void task.run("reclaim", (s) => backend.reclaim(m.id, s))}>
-                Take my tokens back
+                Take my sealed tokens back
               </button>
             </>
           ) : (
-            m.phase !== "done" && <p>Nothing of yours is locked here.</p>
+            position && m.phase !== "done" && <p>Nothing of yours is locked here.</p>
           )}
+          {["open", "counting", "carried"].includes(m.phase) && <ImportSalts muster={m} wanted={m.phase === "carried" && !m.releasable && !winning} account={p.account} sealFor={sealFor} onSalts={onSalts} />}
           <TaskNote task={task} id="helm" />
           <TaskNote task={task} id="forfeit" />
           <TaskNote task={task} id="reclaim" />
         </li>
       </ol>
     </section>
+  );
+}
+
+/** A nominee is usually not the person who opened the muster, so the salt reaches them as a file. */
+function ImportSalts({ muster, wanted, account, sealFor, onSalts }: { muster: Muster; wanted: boolean; account: Address; sealFor: MoveProps["sealFor"]; onSalts: (salts: Known[]) => void }) {
+  const [text, setText] = useState("");
+  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const read = (source: string) => {
+    try {
+      const salts = readSalts(source, muster, sealFor);
+      onSalts(salts);
+      setText("");
+      const mine = salts.filter((s) => s.nominee.toLowerCase() === account.toLowerCase());
+      const names = (list: Known[]) => `seat${list.length > 1 ? "s" : ""} ${list.map((s) => s.seat).join(", ")}`;
+      setResult({
+        ok: true,
+        text: mine.length ? `The file matches. You are the nominee in ${names(mine)}.` : `The file matches ${names(salts)}, for ${[...new Set(salts.map((s) => short(s.nominee)))].join(", ")}. That is not the connected wallet.`,
+      });
+    } catch (e) {
+      setResult({ ok: false, text: e instanceof Error ? e.message : String(e) });
+    }
+  };
+  return (
+    <details open={wanted}>
+      <summary>I was sent a salt file</summary>
+      <label>
+        Choose the file
+        <input
+          type="file"
+          accept=".json,application/json,text/plain"
+          onChange={(e) => {
+            const input = e.target;
+            void input.files?.[0]?.text().then((t) => {
+              input.value = "";
+              read(t);
+            });
+          }}
+        />
+      </label>
+      <label>
+        Or paste its text
+        <textarea rows={3} spellCheck={false} value={text} onChange={(e) => setText(e.target.value)} />
+      </label>
+      <button disabled={!text.trim()} onClick={() => read(text)}>
+        Check the salt
+      </button>
+      {result && (
+        <p className={result.ok ? "notice" : "error"} role={result.ok ? "status" : "alert"}>
+          {result.text}
+        </p>
+      )}
+    </details>
   );
 }
 
@@ -267,9 +402,9 @@ export function CaptainsVault({ backend, task, vault, account }: Common & { acco
   );
 }
 
-export function OpenMuster({ backend, task, vault, account, onSeals, onOpened }: Common & { account: Address | null; onSeals: (s: (SealedNominee & { seat: Seat })[]) => void; onOpened: (id: number) => void }) {
+export function OpenMuster({ backend, task, vault, account, onSeals, onOpened }: Common & { account: Address | null; onSeals: (s: Known[]) => void; onOpened: (id: number) => void }) {
   const [names, setNames] = useState(["", "", "", ""]);
-  const [made, setMade] = useState<{ seals: [`0x${string}`, `0x${string}`, `0x${string}`, `0x${string}`]; secrets: (SealedNominee & { seat: Seat })[] } | null>(null);
+  const [made, setMade] = useState<{ seals: [`0x${string}`, `0x${string}`, `0x${string}`, `0x${string}`]; secrets: Known[] } | null>(null);
   const [saved, setSaved] = useState(false);
   const [problem, setProblem] = useState("");
 
@@ -279,7 +414,7 @@ export function OpenMuster({ backend, task, vault, account, onSeals, onOpened }:
     if (bad >= 0) return setProblem(`Seat ${bad + 1} is not a wallet address. Paste a 0x address of 42 characters, or leave it empty.`);
     if (!names.some((n) => n.trim())) return setProblem("Name at least one nominee.");
     setProblem("");
-    const secrets: (SealedNominee & { seat: Seat })[] = [];
+    const secrets: Known[] = [];
     const named = names.map((n) => n.trim()).filter(Boolean);
     let spare = 0;
     const seals = names.map((n, i) => {
@@ -320,13 +455,14 @@ export function OpenMuster({ backend, task, vault, account, onSeals, onOpened }:
         Anyone can open one, so an open muster proves nothing. Nominees stay hidden unless they win. Seats you leave empty get another seal for the people you did name, so a captain cannot win one for
         nobody.
       </p>
+      <p>Opening is public. Your address is recorded as the opener. People may guess that you are a nominee.</p>
       {!made ? (
         <form onSubmit={make} noValidate>
           {names.map((n, i) => (
             <label key={i} className="nominee-input">
               <Pennant seat={(i + 1) as 1 | 2 | 3 | 4} size={22} label={false} />
               <span>Seat {i + 1}</span>
-              <input value={n} placeholder="empty: your nominee again" spellCheck={false} onChange={(e) => setNames(names.map((v, j) => (j === i ? e.target.value : v)))} />
+              <input value={n} placeholder="empty: repeat nominee" spellCheck={false} onChange={(e) => setNames(names.map((v, j) => (j === i ? e.target.value : v)))} />
             </label>
           ))}
           <div className="row">
@@ -376,5 +512,3 @@ export function OpenMuster({ backend, task, vault, account, onSeals, onOpened }:
     </section>
   );
 }
-
-
