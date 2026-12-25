@@ -105,6 +105,8 @@ export interface Backend {
   readonly pour: ((step?: Step) => Promise<void>) | null;
 
   seal(amount: bigint, step?: Step): Promise<void>;
+  /** Turn sealed tokens back into plain ones. The amount becomes public. */
+  unseal(amount: bigint, step?: Step): Promise<void>;
   castBallot(id: number, weight: bigint, seat: Seat, step?: Step): Promise<void>;
   reclaim(id: number, step?: Step): Promise<void>;
 

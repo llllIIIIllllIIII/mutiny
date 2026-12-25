@@ -9,12 +9,12 @@ import {IMutinyVault} from "./IMutinyVault.sol";
 import {SealedMeme, Sailmaker} from "./SealedMeme.sol";
 
 /// @title Mutiny
-/// @notice Lets holders of an OpenFour memecoin take the royalty stream away from an absent creator,
-///         without the creator (or anyone else) being able to see it coming.
+/// @notice Lets holders of an OpenFour memecoin take the royalty stream away from an absent creator.
+///         The creator can see that a vote is open. They cannot see whether it is winning.
 ///
 ///         A muster is one vote. Holders lock encrypted weight behind an encrypted choice. When it
 ///         closes, the contract decrypts exactly one small number: 0 for "nothing happened", or the
-///         seat of the nominee who reached quorum. Not the tally, not the margin, not who was in.
+///         seat of the nominee who won. Not the tally, not the margin, not anyone's weight.
 ///
 /// @dev Who can decrypt what:
 ///      - a ballot's weight: the voter, and nobody else
@@ -27,16 +27,18 @@ contract Mutiny is ZamaMultiChainConfig {
     uint8 public constant SEATS = 4;
     /// @notice How long a winner has to take the helm before the captain can draw again.
     uint40 public constant HELM_WINDOW = 3 days;
-    /// @notice How long to wait for a decryption proof before the hold can be released without one.
+    /// @notice A muster has to be closed within this time or it counts for nothing. Once closed, it is
+    ///         also how long to wait for a decryption proof before the hold can be released without one.
     uint40 public constant COUNT_WINDOW = 7 days;
-    /// @notice Longest muster length accepted from a vault. Voters' tokens are locked until the close.
+    /// @notice Longest muster length accepted from a vault. Voters' tokens are locked until the close,
+    ///         which can be up to one and a half lengths away.
     uint32 public constant MAX_MUSTER = 30 days;
 
     enum Phase {
         None,
         Open, // taking ballots
         Counting, // outcome is encrypted, waiting for its decryption proof until `helmDeadline`
-        Quiet, // no nominee reached quorum. Nothing else is known
+        Quiet, // no quorum, or a rival closing at the same moment was at least as heavy
         Carried, // a nominee won and may take the helm
         Done // helm taken, expired, or overtaken by a newer captain
     }
@@ -66,12 +68,21 @@ contract Mutiny is ZamaMultiChainConfig {
     /// @dev Musters on one vault that close together form a watch and compete by weight. Heaviest
     ///      so far in each watch, encrypted.
     mapping(address vault => mapping(uint40 closesAt => euint64)) private _heaviest;
+    /// @dev Musters of a watch that could have won and have not been closed yet.
+    mapping(address vault => mapping(uint40 closesAt => uint256)) private _uncounted;
     /// @dev Where a muster stands against others on its vault: later watch first, then later close.
     mapping(uint256 id => uint256) private _rank;
     mapping(address vault => uint256) private _helmRank;
     uint64 private _closings;
 
-    event MusterOpened(uint256 indexed id, address indexed vault, uint64 quorum, uint40 closesAt, bytes32[SEATS] seals);
+    event MusterOpened(
+        uint256 indexed id,
+        address indexed vault,
+        address indexed opener,
+        uint64 quorum,
+        uint40 closesAt,
+        bytes32[SEATS] seals
+    );
     /// @dev Says that a ballot was cast. Says nothing about whether it carried any weight.
     event BallotCast(uint256 indexed id, address indexed voter);
     event MusterClosed(uint256 indexed id, euint8 outcome);
@@ -94,6 +105,7 @@ contract Mutiny is ZamaMultiChainConfig {
     error NothingLocked();
     error QuorumTooSmall();
     error MusterTooLong();
+    error RivalNotClosed();
 
     constructor(Sailmaker sailmaker_) {
         sailmaker = sailmaker_;
@@ -130,7 +142,7 @@ contract Mutiny is ZamaMultiChainConfig {
         m.phase = Phase.Open;
         _seals[id] = seals;
 
-        emit MusterOpened(id, address(vault), m.quorum, m.closesAt, seals);
+        emit MusterOpened(id, address(vault), msg.sender, m.quorum, m.closesAt, seals);
     }
 
     /// @notice When a muster of this length would close if it opened now.
@@ -180,7 +192,10 @@ contract Mutiny is ZamaMultiChainConfig {
         FHE.allow(locked, msg.sender);
         _locked[id][msg.sender] = locked;
 
-        if (!_reachable[id]) _reachable[id] = m.sealedToken.inferredTotalSupply() >= m.quorum;
+        if (!_reachable[id] && m.sealedToken.inferredTotalSupply() >= m.quorum) {
+            _reachable[id] = true;
+            _uncounted[address(m.vault)][m.closesAt]++;
+        }
 
         m.ballots++;
         emit BallotCast(id, msg.sender);
@@ -203,13 +218,18 @@ contract Mutiny is ZamaMultiChainConfig {
     // ─── Counting ───────────────────────────────────────────────────────────────
 
     /// @notice Work out the outcome under encryption and make only that readable. Anyone can call.
+    /// @dev Between two musters of exactly the same weight, the one closed first wins.
     function closeMuster(uint256 id) external {
         Muster storage m = _get(id);
         if (m.phase != Phase.Open) revert WrongPhase(m.phase);
         if (block.timestamp < m.closesAt) revert MusterStillOpen();
 
-        // Nobody could have won, so there is nothing to decrypt and no reason to pause the captain.
-        if (!_reachable[id]) {
+        if (_reachable[id]) _uncounted[address(m.vault)][m.closesAt]--;
+
+        // Nobody could have won, or nobody counted it in time, so there is nothing to decrypt and no
+        // reason to pause the captain. Without the time limit, an old win could be kept and used
+        // years later by people who no longer hold a single token.
+        if (!_reachable[id] || block.timestamp > m.closesAt + COUNT_WINDOW) {
             m.phase = Phase.Quiet;
             emit AllQuiet(id);
             return;
@@ -271,11 +291,14 @@ contract Mutiny is ZamaMultiChainConfig {
     // ─── Handover ───────────────────────────────────────────────────────────────
 
     /// @notice The winning nominee shows themselves for the first time and takes the royalty stream.
+    /// @dev Waits until every rival that closed at the same moment has been counted. Otherwise a
+    ///      lighter winner could take the helm and empty the hold before the heavier one is closed.
     function takeHelm(uint256 id, bytes32 salt) external {
         Muster storage m = _get(id);
         if (m.phase != Phase.Carried) revert WrongPhase(m.phase);
         if (block.timestamp > m.helmDeadline) revert HelmExpired();
         if (_isStale(id, m)) revert StaleMuster();
+        if (_uncounted[address(m.vault)][m.closesAt] != 0) revert RivalNotClosed();
         if (sealFor(address(m.vault), msg.sender, salt) != _seals[id][m.result - 1]) revert WrongSeal();
 
         m.phase = Phase.Done;

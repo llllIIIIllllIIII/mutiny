@@ -373,6 +373,68 @@ contract MutinyTest is TestFhevm {
         assertEq(vault.holds(), 0);
     }
 
+    function test_lighterWinnerCannotEmptyTheHoldBeforeTheHeavierIsClosed() public {
+        address dee = makeAddr("dee");
+        address puppet = makeAddr("puppet");
+        _fund(dee, 100_000_000);
+        uint256 heavy = _open();
+        uint256 light = mutiny.openMuster(IMutinyVault(address(vault)), _sealAll(puppet));
+        _vote(heavy, ana, 60_000_000, 2);
+        _vote(heavy, bo, 50_000_000, 2);
+        _vote(light, dee, 100_000_000, 1);
+
+        assertEq(_count(light), 1);
+        vm.prank(puppet);
+        vm.expectRevert(Mutiny.RivalNotClosed.selector);
+        mutiny.takeHelm(light, bytes32(0));
+
+        assertEq(_countNow(heavy), 2);
+        vm.startPrank(nominee);
+        mutiny.takeHelm(heavy, SALT);
+        assertEq(vault.captain(), nominee);
+        vm.stopPrank();
+        mutiny.forfeitHelm(light); // stale now, and it was the last thing locking the hold
+        uint256 hold = address(vault).balance;
+        assertGt(hold, 0);
+        vm.prank(nominee);
+        vault.draw(address(0), nominee);
+        assertEq(nominee.balance, hold);
+    }
+
+    function test_oldWinCannotBeUsedAWeekLater() public {
+        uint256 id = _open();
+        _vote(id, ana, 60_000_000, 2);
+        _vote(id, bo, 50_000_000, 2);
+        _toTheClose(id);
+        uint256 snap = vm.snapshotState();
+
+        vm.warp(mutiny.musters(id).closesAt + mutiny.COUNT_WINDOW());
+        assertEq(_countNow(id), 2);
+
+        vm.revertToState(snap);
+        vm.warp(mutiny.musters(id).closesAt + mutiny.COUNT_WINDOW() + 1);
+        mutiny.closeMuster(id);
+        assertEq(uint8(mutiny.musters(id).phase), uint8(Mutiny.Phase.Quiet));
+        assertEq(vault.holds(), 0);
+    }
+
+    function test_exactTieGoesToTheOneClosedFirst() public {
+        address dee = makeAddr("dee");
+        _fund(dee, 110_000_000);
+        uint256 a = _open();
+        uint256 b = _open();
+        _vote(a, ana, 60_000_000, 2);
+        _vote(a, bo, 50_000_000, 2);
+        _vote(b, dee, 110_000_000, 2);
+        _toTheClose(a);
+        uint256 snap = vm.snapshotState();
+        assertEq(_countNow(a), 2);
+        assertEq(_countNow(b), 0);
+        vm.revertToState(snap);
+        assertEq(_countNow(b), 2);
+        assertEq(_countNow(a), 0);
+    }
+
     function test_lighterRivalReadsAsQuietWhenCountedSecond() public {
         address dee = makeAddr("dee");
         _fund(dee, 100_000_000);
