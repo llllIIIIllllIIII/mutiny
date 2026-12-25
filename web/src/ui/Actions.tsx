@@ -1,0 +1,380 @@
+import { useState, type FormEvent } from "react";
+import { isAddress, type Address } from "viem";
+import type { Backend, Muster, Position, SealedNominee, Seat, Vault } from "../backend";
+import { Pennant } from "./Flags";
+import { bnb, parseTokens, short, tokens, UNIT, isHandle } from "./format";
+import { TaskNote, type Task } from "./useTask";
+
+interface Common {
+  backend: Backend;
+  task: Task;
+  vault: Vault;
+}
+
+interface MoveProps extends Common {
+  muster: Muster;
+  position: Position;
+  known: (SealedNominee & { seat: Seat })[];
+  now: number;
+  skip: ((seconds: number) => void) | null;
+  onCast: (seat: Seat) => void;
+  onSettled: (seat: Seat) => void;
+}
+
+/** The sequence of one muster. Only the steps that can happen now are open. */
+export function YourMove({ backend, task, vault, muster: m, position: p, known, now, skip, onCast, onSettled }: MoveProps) {
+  const [amount, setAmount] = useState("");
+  const [weight, setWeight] = useState("");
+  const [seat, setSeat] = useState<Seat | null>(null);
+  const busy = task.busy !== null;
+  const open = m.phase === "open" && now < m.closesAt;
+  const due = now >= m.closesAt;
+  const sym = vault.token.symbol;
+
+  const sealAmount = parseTokens(amount || (p.open / UNIT).toString());
+  const castAmount = seat === 0 ? 0n : parseTokens(weight || (p.sealed !== null ? (p.sealed / UNIT).toString() : ""));
+
+  const submitSeal = (e: FormEvent) => {
+    e.preventDefault();
+    if (sealAmount) void task.run("seal", (s) => backend.seal(sealAmount, s));
+  };
+  const submitCast = async (e: FormEvent) => {
+    e.preventDefault();
+    if (seat === null || castAmount === null) return;
+    if (await task.run("cast", (s) => backend.castBallot(m.id, castAmount, seat, s))) onCast(seat);
+  };
+
+  const winning = m.result ? known.find((k) => k.seal === m.seals[m.result - 1]) : undefined;
+  const isMe = winning && winning.nominee.toLowerCase() === p.account.toLowerCase();
+  const expired = m.helmDeadline > 0 && now > m.helmDeadline;
+
+  return (
+    <section className="moves" id="your-move" tabIndex={-1} aria-labelledby="moves-title">
+      <h2 id="moves-title">Your move</h2>
+      <ol>
+        <li className={open && p.open > 0n && !p.sealed ? "live" : ""}>
+          <h3>Seal your {sym}</h3>
+          {backend.account() === null ? (
+            <p>Connect your wallet to see your balance.</p>
+          ) : (
+          <p>
+            Unsealed: <strong>{tokens(p.open)}</strong>.{" "}
+            {p.sealed !== null ? (
+              <>
+                Sealed: <strong>{tokens(p.sealed)}</strong>.
+              </>
+            ) : isHandle(p.sealedHandle) ? (
+              <>Sealed balance is encrypted.</>
+            ) : (
+              <>Nothing sealed yet.</>
+            )}
+          </p>
+          )}
+          {backend.kind === "live" && backend.account() !== null && p.open === 0n && !isHandle(p.sealedHandle) && (
+            <p className="hint">This wallet holds no {sym}. Get some of the token, then seal it here.</p>
+          )}
+          {backend.pour && p.open === 0n && !isHandle(p.sealedHandle) && (
+            <>
+              <button className="primary" disabled={busy} onClick={() => void task.run("pour", (s) => backend.pour!(s))}>
+                Get test {sym}
+              </button>
+              <p className="hint">Free on testnet, once per wallet. One helping is enough to win a muster alone, so you can try every step.</p>
+            </>
+          )}
+          <TaskNote task={task} id="pour" />
+          {isHandle(p.sealedHandle) && p.sealed === null && (
+            <button onClick={() => void task.run("reveal", (s) => backend.reveal(m.id, s))} disabled={busy}>
+              Decrypt my balance
+            </button>
+          )}
+          {p.open > 0n && (
+            <form onSubmit={submitSeal}>
+              <label>
+                Amount to seal
+                <input inputMode="decimal" value={amount} placeholder={tokens(p.open)} onChange={(e) => setAmount(e.target.value)} />
+              </label>
+              <button className="primary" disabled={busy || !sealAmount}>
+                Seal tokens
+              </button>
+              <p className="hint">The amount you seal is public. What you do with it afterwards is not.</p>
+            </form>
+          )}
+          <TaskNote task={task} id="seal" />
+          <TaskNote task={task} id="reveal" />
+        </li>
+
+        <li className={open ? "live" : ""}>
+          <h3>Cast a ballot</h3>
+          {open ? (
+            <form onSubmit={submitCast}>
+              <fieldset>
+                <legend>Back which seat?</legend>
+                <div className="seats">
+                  {([1, 2, 3, 4] as const).map((n) => (
+                    <label key={n} className="seat">
+                      <input type="radio" name="seat" checked={seat === n} onChange={() => setSeat(n)} />
+                      <Pennant seat={n} size={24} label={false} />
+                      <span>Seat {n}</span>
+                    </label>
+                  ))}
+                  <label className="seat empty">
+                    <input type="radio" name="seat" checked={seat === 0} onChange={() => setSeat(0)} />
+                    <span>Empty ballot</span>
+                  </label>
+                </div>
+              </fieldset>
+              {seat === 0 ? (
+                isHandle(p.sealedHandle) ? (
+                  <p className="hint">Backs nobody and looks like a real ballot. It is cover for everyone who did vote.</p>
+                ) : (
+                  <p className="warn">This wallet never held sealed {sym}, so everyone can tell an empty ballot from it is empty. Seal a little first.</p>
+                )
+              ) : (
+                <label>
+                  Weight in sealed {sym}
+                  <input inputMode="decimal" value={weight} placeholder={p.sealed !== null ? tokens(p.sealed) : "how much to lock"} onChange={(e) => setWeight(e.target.value)} />
+                </label>
+              )}
+              {castAmount !== null && p.sealed !== null && castAmount > p.sealed && (
+                <p className="warn">That is more than you hold sealed, so the ballot would carry zero.</p>
+              )}
+              <button className="primary" disabled={busy || seat === null || castAmount === null}>
+                {seat === 0 ? "Cast empty ballot" : "Cast sealed ballot"}
+              </button>
+              {backend.kind === "rehearsal" && m.id === 0 && (
+                <p className="hint">Rehearsal tip: you were told seat 2 is you. All 40M on seat 2 gives one ending, an empty ballot shows the other.</p>
+              )}
+            </form>
+          ) : (
+            <p>Ballots are closed.</p>
+          )}
+          <TaskNote task={task} id="cast" />
+        </li>
+
+        <li className={m.phase === "open" || m.phase === "counting" ? "live" : ""}>
+          <h3>Close and count</h3>
+          {m.phase === "open" && !due && (
+            <>
+              <p>Anyone can close it when the clock runs out.</p>
+              {skip && (
+                <button onClick={() => skip(m.closesAt - now)} disabled={busy}>
+                  Skip to the close
+                </button>
+              )}
+            </>
+          )}
+          {m.phase === "open" && due && (
+            <button className="primary" disabled={busy} onClick={() => void task.run("close", (s) => backend.closeMuster(m.id, s))}>
+              Close the muster
+            </button>
+          )}
+          {m.phase === "counting" && (
+            <>
+              <p>The count is encrypted. Post the one decrypted number to finish.</p>
+              <button
+                className="primary"
+                disabled={busy}
+                onClick={() =>
+                  void task.run("settle", async (s) => {
+                    onSettled(await backend.settle(m.id, s));
+                  })
+                }
+              >
+                Reveal the result
+              </button>
+            </>
+          )}
+          {!["open", "counting"].includes(m.phase) && <p>Counted. {m.result === 0 ? "All quiet." : `Seat ${m.result} won.`}</p>}
+          <TaskNote task={task} id="close" />
+          <TaskNote task={task} id="settle" />
+        </li>
+
+        <li className={m.phase === "carried" || (due && isHandle(p.lockedHandle)) ? "live" : ""}>
+          <h3>Afterwards</h3>
+          {m.phase === "carried" && (
+            <>
+              {isMe && !m.releasable && (
+                <button className="primary" disabled={busy} onClick={() => void task.run("helm", (s) => backend.takeHelm(m.id, winning!.salt, s))}>
+                  Take the helm
+                </button>
+              )}
+              {!isMe && !m.releasable && <p>Only the nominee in seat {m.result} can take the helm, with their wallet and saved salt.</p>}
+              {m.releasable && (
+                <>
+                  <p>{expired ? "The winner never came, so the captain stays." : "A heavier or later muster already took the helm."}</p>
+                  <button disabled={busy} onClick={() => void task.run("forfeit", (s) => backend.forfeitHelm(m.id, s))}>
+                    Release the hold
+                  </button>
+                </>
+              )}
+              {!m.releasable && skip && !isMe && (
+                <button onClick={() => skip(m.helmDeadline - now + 1)}>Skip past the helm window</button>
+              )}
+            </>
+          )}
+          {m.phase === "done" && <p>{vault.captain.toLowerCase() === p.account.toLowerCase() ? "You are the captain now. Draw the hold below." : "The handover is finished."}</p>}
+          {isHandle(p.lockedHandle) ? (
+            <>
+              <p>{due ? "Your weight is free to take back." : "Your weight unlocks when the clock runs out, whatever else happens."}</p>
+              <button disabled={busy || !due} onClick={() => void task.run("reclaim", (s) => backend.reclaim(m.id, s))}>
+                Take my tokens back
+              </button>
+            </>
+          ) : (
+            m.phase !== "done" && <p>Nothing of yours is locked here.</p>
+          )}
+          <TaskNote task={task} id="helm" />
+          <TaskNote task={task} id="forfeit" />
+          <TaskNote task={task} id="reclaim" />
+        </li>
+      </ol>
+    </section>
+  );
+}
+
+export function CaptainsVault({ backend, task, vault, account }: Common & { account: Address | null }) {
+  const isCaptain = !!account && vault.captain.toLowerCase() === account.toLowerCase();
+  const reason =
+    vault.holds > 0
+      ? "A count is running, so the hold is locked until it resolves."
+      : !isCaptain
+        ? "Only the captain can draw. You are not the captain."
+        : vault.hold === 0n
+          ? "The hold is empty. Royalties arrive as people trade."
+          : null;
+  return (
+    <section className="vault" aria-labelledby="vault-title">
+      <h2 id="vault-title">The captain's vault</h2>
+      <p className="big-figure">
+        {bnb(vault.hold)} <span>BNB in the hold</span>
+      </p>
+      <dl>
+        <dt>Captain</dt>
+        <dd>
+          <code>{short(vault.captain)}</code> {isCaptain ? "(you)" : ""}
+        </dd>
+        <dt>Where it comes from</dt>
+        <dd>94% of the royalty on every {vault.token.symbol} trade</dd>
+      </dl>
+      <button disabled={task.busy !== null || reason !== null} aria-describedby="draw-reason" onClick={() => void task.run("draw", (s) => backend.draw(s))}>
+        Draw the hold
+      </button>
+      <p id="draw-reason" className="hint">
+        {reason ?? "Sends everything in the hold to your wallet."}
+      </p>
+      <TaskNote task={task} id="draw" />
+    </section>
+  );
+}
+
+export function OpenMuster({ backend, task, vault, account, onSeals, onOpened }: Common & { account: Address | null; onSeals: (s: (SealedNominee & { seat: Seat })[]) => void; onOpened: (id: number) => void }) {
+  const [names, setNames] = useState(["", "", "", ""]);
+  const [made, setMade] = useState<{ seals: [`0x${string}`, `0x${string}`, `0x${string}`, `0x${string}`]; secrets: (SealedNominee & { seat: Seat })[] } | null>(null);
+  const [saved, setSaved] = useState(false);
+  const [problem, setProblem] = useState("");
+
+  const make = (e: FormEvent) => {
+    e.preventDefault();
+    const bad = names.findIndex((n) => n.trim() && !isAddress(n.trim(), { strict: false }));
+    if (bad >= 0) return setProblem(`Seat ${bad + 1} is not a wallet address. Paste a 0x address of 42 characters, or leave it empty.`);
+    if (!names.some((n) => n.trim())) return setProblem("Name at least one nominee.");
+    setProblem("");
+    const secrets: (SealedNominee & { seat: Seat })[] = [];
+    const named = names.map((n) => n.trim()).filter(Boolean);
+    let spare = 0;
+    const seals = names.map((n, i) => {
+      // An unused seat must still belong to someone: a captain could win it for nobody otherwise.
+      const s = backend.makeSeal((n.trim() || named[spare++ % named.length]) as Address);
+      secrets.push({ ...s, seat: (i + 1) as Seat });
+      return s.seal;
+    }) as [`0x${string}`, `0x${string}`, `0x${string}`, `0x${string}`];
+    setMade({ seals, secrets });
+    setSaved(false);
+  };
+
+  const text = made ? JSON.stringify({ app: "mutiny", mode: backend.kind, vault: vault.address, nominees: made.secrets }, null, 2) : "";
+  const download = () => {
+    const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "mutiny-nominee-salts.json";
+    a.click();
+    URL.revokeObjectURL(url);
+    setSaved(true);
+    onSeals(made!.secrets);
+  };
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setSaved(true);
+      onSeals(made!.secrets);
+    } catch {
+      setProblem("The browser blocked copying. Use Download instead.");
+    }
+  };
+
+  return (
+    <section className="open-muster" aria-labelledby="open-title">
+      <h2 id="open-title">Open a new muster</h2>
+      <p>
+        Anyone can open one, so an open muster proves nothing. Nominees stay hidden unless they win. Seats you leave empty get another seal for the people you did name, so a captain cannot win one for
+        nobody.
+      </p>
+      {!made ? (
+        <form onSubmit={make} noValidate>
+          {names.map((n, i) => (
+            <label key={i} className="nominee-input">
+              <Pennant seat={(i + 1) as 1 | 2 | 3 | 4} size={22} label={false} />
+              <span>Seat {i + 1}</span>
+              <input value={n} placeholder="empty: your nominee again" spellCheck={false} onChange={(e) => setNames(names.map((v, j) => (j === i ? e.target.value : v)))} />
+            </label>
+          ))}
+          <div className="row">
+            <button className="primary">Seal the nominees</button>
+            {account && (
+              <button type="button" onClick={() => setNames(names.map((v, j) => (j === 1 ? account : v)))}>
+                Put me in seat 2
+              </button>
+            )}
+          </div>
+        </form>
+      ) : (
+        <div>
+          <p className="warn">Save the salt now. Without it a winning nominee can never take the helm, and nobody can recover it.</p>
+          <pre tabIndex={0} aria-label="Nominee salts">
+            {text}
+          </pre>
+          <div className="row">
+            <button onClick={download}>Download salts</button>
+            <button onClick={() => void copy()}>Copy salts</button>
+            <button
+              className="primary"
+              disabled={!saved || task.busy !== null}
+              onClick={() =>
+                void task.run("open", async (s) => {
+                  const id = await backend.openMuster(made.seals, s);
+                  setMade(null);
+                  setNames(["", "", "", ""]);
+                  onOpened(id);
+                })
+              }
+            >
+              Open the muster
+            </button>
+            <button onClick={() => setMade(null)}>Start over</button>
+          </div>
+          {!saved && <p className="hint">Download or copy the salts to continue. Give each nominee theirs privately.</p>}
+        </div>
+      )}
+      {problem && (
+        <p className="error" role="alert">
+          {problem}
+        </p>
+      )}
+      <TaskNote task={task} id="open" />
+      <p className="hint">Ballots close at a time shared with rival musters, between half and one and a half times {Math.round(vault.musterSeconds / 3600) >= 48 ? `${Math.round(vault.musterSeconds / 86400)} days` : `${Math.round(vault.musterSeconds / 60)} minutes`} from now. Winning needs {vault.quorumBps / 100}% of supply behind one seat, and more than any rival.</p>
+    </section>
+  );
+}
+
+
