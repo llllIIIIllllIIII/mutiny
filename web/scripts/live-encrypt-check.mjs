@@ -1,0 +1,83 @@
+// Proves, without any funds or keys, that the real Zama testnet relayer gives an input proof that BSC testnet accepts.
+// The proof is checked by eth_call: the Probe contract below is injected with a state override, so nothing is deployed.
+//
+// contract Probe {
+//     function check(externalEuint64 w, externalEuint8 s, bytes calldata proof) external returns (bytes32, bytes32) {
+//         FHE.setCoprocessor(ZamaConfig.getCoprocessorConfig()); // in the call: injected code has no constructor
+//         return (euint64.unwrap(FHE.fromExternal(w, proof)), euint8.unwrap(FHE.fromExternal(s, proof)));
+//     }
+// }
+// Built with solc 0.8.28, optimizer on, cancun, @fhevm/solidity from contracts/node_modules.
+import { createPublicClient, createWalletClient, http, parseAbi, parseAbiItem, getAddress, keccak256, toHex } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { bscTestnet } from "viem/chains";
+import { ZamaSDK, memoryStorage } from "@zama-fhe/sdk";
+import { createConfig } from "@zama-fhe/sdk/viem";
+import { node } from "@zama-fhe/sdk/node";
+import { bscTestnet as fheChain } from "@zama-fhe/sdk/chains";
+
+const PROBE = "0x608060405234801561000f575f5ffd5b5060043610610029575f3560e01c8063535e401c1461002d575b5f5ffd5b61004061003b366004610854565b610059565b6040805192835260208301919091520160405180910390f35b5f5f6100e961006661017a565b80515f5160206109b25f395f51905f5280546001600160a01b03199081166001600160a01b039384161790915560208301515f5160206109925f395f51905f528054831691841691909117905560408301517f9e7b61f58c47dc699ac88507c4f5bb9f121c03808c5676a8078fe583e46497028054909216921691909117905550565b5f6101298786868080601f0160208091040260200160405190810160405280939291908181526020018383808284375f9201919091525061051f92505050565b90505f61016b8787878080601f0160208091040260200160405190810160405280939291908181526020018383808284375f9201919091525061059e92505050565b91989197509095505050505050565b604080516060810182525f808252602082018190529181019190915246600103610213575060408051606080820183525f8083526020808401829052928401528251908101835273ca2e8f1f656cd25c01f05d0b243ab1ecd4a8ffb6815273d82385dada1ae3e969447f20a3164f6213100e75918101919091527377627828a55156b04ac0dc0eb30467f1a552bb039181019190915290565b46608903610290575060408051606080820183525f80835260208084018290529284015282519081018352736737f17e31cf26a1b62fb0362acc5a16cb156f49815273ab0075e77fe06083f52bdf10e2ccdb3712483057918101919091527314e609595474874dd6b6128376e336efadfdbe379181019190915290565b4660380361030d575060408051606080820183525f8083526020808401829052928401528251908101835273f54f39596a0cadd7b6f3611053e710cc334f5bc98152732bd8708aab9de5d65f52e351893878e4d6a0db25918101919091527338956e8cf7fd93c1ec70740b14ba81cb75cfa06f9181019190915290565b4662aa36a70361038c575060408051606080820183525f8083526020808401829052928401528251908101835273f0ffdc93b7e186bc2f8cb3daa75d86d1930a433d81527392c920834ec8941d2c77d188936e1f7a6f49c1279181019190915273be0e383937d564d7ff0bc3b46c51f0bf8d5c311a9181019190915290565b46606103610409575060408051606080820183525f80835260208084018290529284015282519081018352739adac873ae2f737af011f0778305cff0b220ac3681527324f6bbcd97e2fe90e43cb9c32b89a9828d8ece0891810191909152731f7cad0c05fded5f988683adfdb4f242b310cdcb9181019190915290565b466201388203610488575060408051606080820183525f8083526020808401829052928401528251908101835273d99cb9fc3c42c87f2a4a12e8fd60318d6bddf98581527389420269f61e4db00545cd99da0aeca7ff0912f99181019190915273cd1d89e311bce4c8dea9a0857a0c9a4e153d40419181019190915290565b46617a6903610506575060408051606080820183525f808352602080840182905292840152825190810183527350157cffd6bbfa2dece204a89ec419c23ef5755d815273e3a9105a3a932253a70f126eb1e3b589c643dd249181019190915273901f8942346f7ab3a01f6d7613119bca447bb0309181019190915290565b6040516373cac13b60e01b815260040160405180910390fd5b5f81515f1461053b5761053483836005610600565b9050610598565b825f8190036105555761054d5f61069c565b915050610598565b61055f81336106b2565b61058a57604051630276b5d960e01b8152600481018290523360248201526044015b60405180910390fd5b61059581600561073e565b90505b92915050565b5f81515f146105b35761053483836002610600565b825f8190036105c55761054d5f6107ba565b6105cf81336106b2565b6105f557604051630276b5d960e01b815260048101829052336024820152604401610581565b61059581600261073e565b5f5160206109925f395f51905f525460405163045fc19560e11b81525f915f5160206109b25f395f51905f52916001600160a01b03909116906308bf832a906106539088903390899089906004016108f0565b6020604051808303815f875af115801561066f573d5f5f3e3d5ffd5b505050506040513d601f19601f820116820180604052508101906106939190610940565b95945050505050565b5f6105988267ffffffffffffffff1660056107c5565b5f805f5160206109b25f395f51905f5280546040516382027b6d60e01b8152600481018790526001600160a01b0386811660248301529293509116906382027b6d90604401602060405180830381865afa158015610712573d5f5f3e3d5ffd5b505050506040513d601f19601f820116820180604052508101906107369190610957565b949350505050565b5f5160206109925f395f51905f5254604051636d4bb17560e01b81525f5160206109b25f395f51905f52916001600160a01b031690636d4bb17590610789908690869060040161097d565b5f6040518083038186803b15801561079f575f5ffd5b505afa1580156107b1573d5f5f3e3d5ffd5b50505050505050565b5f6105988260ff1660025b5f5160206109925f395f51905f5254604051639cd07acb60e01b81525f915f5160206109b25f395f51905f52916001600160a01b0390911690639cd07acb90610814908790879060040161097d565b6020604051808303815f875af1158015610830573d5f5f3e3d5ffd5b505050506040513d601f19601f820116820180604052508101906107369190610940565b5f5f5f5f60608587031215610867575f5ffd5b8435935060208501359250604085013567ffffffffffffffff81111561088b575f5ffd5b8501601f8101871361089b575f5ffd5b803567ffffffffffffffff8111156108b1575f5ffd5b8760208284010111156108c2575f5ffd5b949793965060200194505050565b605481106108ec57634e487b7160e01b5f52602160045260245ffd5b9052565b84815260018060a01b0384166020820152608060408201525f8351806080840152806020860160a085015e5f60a0828501015260a0601f19601f83011684010191505061069360608301846108d0565b5f60208284031215610950575f5ffd5b5051919050565b5f60208284031215610967575f5ffd5b81518015158114610976575f5ffd5b9392505050565b8281526040810161097660208301846108d056fe9e7b61f58c47dc699ac88507c4f5bb9f121c03808c5676a8078fe583e46497019e7b61f58c47dc699ac88507c4f5bb9f121c03808c5676a8078fe583e4649700a2646970667358221220196d083c27cd9ce870c8006e240c2cc04f57339f8a8f91d12968900a2266882964736f6c634300081c0033";
+const abi = parseAbi(["function check(bytes32 w, bytes32 s, bytes proof) returns (bytes32, bytes32)"]);
+
+const rpc = process.env.RPC_URL ?? "https://bsc-testnet-rpc.publicnode.com";
+const publicClient = createPublicClient({ chain: bscTestnet, transport: http(rpc) });
+if ((await publicClient.getChainId()) !== 97) throw new Error("This check only runs against chain 97");
+
+// A throwaway account: encryption binds to an address but needs no signature and no gas.
+const account = privateKeyToAccount(generatePrivateKey());
+const walletClient = createWalletClient({ account, chain: bscTestnet, transport: http(rpc) });
+const sdk = new ZamaSDK(createConfig({
+  chains: [{ ...fheChain, network: rpc }],
+  publicClient,
+  walletClient,
+  storage: memoryStorage,
+  relayers: { [fheChain.id]: node() },
+}));
+
+const probe = getAddress(keccak256(toHex("mutiny.encrypt-check")).slice(0, 42));
+const t0 = Date.now();
+const { encryptedValues, inputProof } = await sdk.encrypt({
+  values: [{ value: 1234n, type: "euint64" }, { value: 2n, type: "euint8" }],
+  contractAddress: probe,
+  userAddress: account.address,
+});
+console.log(`relayer returned an input proof in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+console.log("  handles:", encryptedValues.join(" "));
+console.log("  proof bytes:", (inputProof.length - 2) / 2);
+
+const call = (from, to) => publicClient.simulateContract({
+  account: from, address: to, abi, functionName: "check",
+  args: [encryptedValues[0], encryptedValues[1], inputProof],
+  stateOverride: [{ address: to, code: PROBE }],
+});
+
+const { result } = await call(account.address, probe);
+if (result[0] !== encryptedValues[0] || result[1] !== encryptedValues[1]) throw new Error("handles changed on chain");
+console.log("OK: FHE.fromExternal accepts the proof on chain 97 (eth_call)");
+
+// Negative controls, so that a pass cannot come from a probe that accepts anything.
+const mustRevert = async (label, promise) => {
+  try { await promise; } catch (e) { console.log(`OK: rejected for ${label}: ${e.shortMessage?.split("\n").join(" ").slice(0, 120)}`); return; }
+  throw new Error(`accepted a proof for ${label}`);
+};
+await mustRevert("another sender", call(privateKeyToAccount(generatePrivateKey()).address, probe));
+await mustRevert("another contract", call(account.address, getAddress(keccak256(toHex("other")).slice(0, 42))));
+
+// The other two relayer paths that need no funds: signing a decryption permit, and reading a number that some
+// contract on chain 97 has already made public (found in the ACL's recent events), with its KMS proof.
+await sdk.permits.grantPermit([probe]);
+console.log("OK: decryption permit signed and stored for a throwaway account");
+const event = parseAbiItem("event AllowedForDecryption(address indexed caller, bytes32[] handlesList)");
+const head = await publicClient.getBlockNumber();
+let handle;
+for (let i = 0n; i < 20n && !handle; i++) {
+  const toBlock = head - 200n - i * 9000n;
+  const logs = await publicClient.getLogs({ address: fheChain.aclContractAddress, event, fromBlock: toBlock - 8999n, toBlock });
+  handle = logs.at(-1)?.args.handlesList[0];
+}
+if (!handle) console.log("SKIPPED: no publicly decryptable handle found in recent blocks");
+else {
+  const d = await sdk.decryption.decryptPublicValues([handle]);
+  console.log(`OK: public decryption of ${handle.slice(0, 18)}... gave ${d.clearValues[handle]} with a ${(d.decryptionProof.length - 2) / 2} byte proof`);
+}
+process.exit(0);

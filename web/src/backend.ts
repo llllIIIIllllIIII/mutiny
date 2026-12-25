@@ -32,14 +32,23 @@ export interface Muster {
   ballots: number;
   /** Weight one nominee needs. */
   quorum: bigint;
-  /** All sealed tokens that exist: the most support there could possibly be. */
+  /** All sealed tokens that exist. */
   ceiling: bigint;
+  /** Who cast a ballot, each once. Public. */
+  voters: readonly Address[];
+  /**
+   * The most the voters could have brought, added up from public seal amounts. Equal to `ceiling`
+   * when a voter received a hidden transfer, because then nobody can bound them.
+   */
+  reach: bigint;
   /** 0 until settled, or if nothing happened. */
   result: Seat;
   seals: readonly [Hex, Hex, Hex, Hex];
   /** Encrypted tallies. Handles only: nobody can decrypt these. */
   tallyHandles: readonly [Hex, Hex, Hex, Hex];
   outcomeHandle: Hex | null;
+  /** Anyone may release the hold now: the winner never came, was overtaken, or no proof arrived. */
+  releasable: boolean;
 }
 
 /** What the connected holder can know about themselves. `null` means "encrypted, not decrypted yet". */
@@ -91,6 +100,9 @@ export interface Backend {
 
   /** Ask the wallet to sign, then decrypt this holder's own sealed and locked balances. */
   reveal(musterId: number | null, step?: Step): Promise<{ sealed: bigint; locked: bigint }>;
+
+  /** Testnet only: one helping of the demo token per wallet, enough to carry a muster alone. */
+  readonly pour: ((step?: Step) => Promise<void>) | null;
 
   seal(amount: bigint, step?: Step): Promise<void>;
   castBallot(id: number, weight: bigint, seat: Seat, step?: Step): Promise<void>;
