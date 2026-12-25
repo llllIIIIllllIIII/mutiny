@@ -44,12 +44,12 @@ export function captainConclusion(m: Muster): { tone: "safe" | "unsure" | "lost"
   if (m.reach < m.quorum) {
     return {
       tone: "safe",
-      text: `I am safe for now. ${casts}, but the wallets behind them sealed ${millions(m.reach)} at most, ${millions(m.quorum - m.reach)} short of quorum.`,
+      text: `I am safe for now. ${casts}, but ${m.voters.length === 1 ? "the wallet behind it" : "the wallets behind them"} sealed ${millions(m.reach)} at most, ${millions(m.quorum - m.reach)} short of quorum.`,
     };
   }
   return {
     tone: "unsure",
-    text: `I cannot tell. ${casts}. Any of them may be empty, or together they may carry up to ${millions(m.reach)}. Quorum is ${millions(m.quorum)}.`,
+    text: `I cannot tell. ${casts}. ${m.ballots === 1 ? "It may be empty, or it" : "Any of them may be empty, or together they"} may carry up to ${millions(m.reach)}. Quorum is ${millions(m.quorum)}.`,
   };
 }
 
